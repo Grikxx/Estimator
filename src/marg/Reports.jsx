@@ -1,0 +1,10 @@
+import React,{useEffect,useState} from 'react'
+import {makeReport,accounts} from './reports'
+import {displayDate} from './money'
+import DateInput from './DateInput'
+export default function Reports({screen,books}){
+ const fy=books.settings.fy.split('-'),[from,setFrom]=useState(fy[0]+'-04-01'),[to,setTo]=useState(fy[1]+'-03-31'),[account,setAccount]=useState('')
+ useEffect(()=>{const onKey=e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='p'){e.preventDefault();window.print()}};window.addEventListener('keydown',onKey);return()=>window.removeEventListener('keydown',onKey)},[])
+ let report={columns:[],rows:[]},error='';try{if(from>to)throw Error('From date must not follow To date');report=makeReport(books,screen,from,to,account)}catch(e){error=e.message}
+ return <section><div className="toolbar"><label>From<DateInput required value={from} onChange={setFrom}/></label><label>To<DateInput required value={to} onChange={setTo}/></label>{screen.includes('Ledger')&&<label>Account<select value={account} onChange={e=>setAccount(e.target.value)}><option value="">All accounts</option>{accounts(books,books.settings.companyId).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}<button title="Ctrl+P" onClick={()=>window.print()}>Print</button></div><h3>{books.companies.find(c=>c.id===books.settings.companyId)?.name} — {screen}</h3><p>{displayDate(from)} to {displayDate(to)}{['Balance Sheet','Trial Balance','Stock Status','Re-Order','Outstandings'].includes(screen)?' · Balances as at end date':''}</p>{error?<p className="error" role="alert">{error}</p>:<><table><thead><tr>{report.columns.map(c=><th key={c}>{c}</th>)}</tr></thead><tbody>{report.rows.map((row,i)=><tr key={i} tabIndex={0} onKeyDown={e=>{if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();(e.key==='ArrowDown'?e.currentTarget.nextElementSibling:e.currentTarget.previousElementSibling)?.focus()}}}>{row.map((cell,j)=><td key={j}>{/^\d{4}-\d{2}-\d{2}$/.test(String(cell))?displayDate(cell):cell}</td>)}</tr>)}</tbody></table>{!report.rows.length&&<p>No entries for this date range.</p>}</>}</section>
+}

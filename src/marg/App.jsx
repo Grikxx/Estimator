@@ -1,0 +1,222 @@
+import React,{useEffect,useRef,useState} from 'react'
+import {keyboard,keymap} from './keymap'
+import {menus,homeButtons,aliases,access,utilityNames} from './menus'
+import {mirrorBooks,readBooks,writeBooks} from './store'
+import {loadPortalConfig,pushPortalBooks,saveLocalAutoBackup,subscribePortalEvents} from './lanClient'
+import {Login,CompanySelect} from './Session'
+import Masters from './Masters'
+import Documents from './Documents'
+import Reports from './Reports'
+import Gst from './Gst'
+import Utilities from './Utilities'
+import PipCalculator from './PipCalculator'
+import FinancialYear from './FinancialYear'
+import {carryForwardFy,hasPendingCarryForward,needsNewYearRollover} from './fy'
+import {reportNames} from './reports'
+import {tradeTypes,cashTypes} from './engine'
+import {masterTypes} from './masters'
+
+export default function App(){
+ const initialCfg=loadPortalConfig()
+ const [screen,setScreen]=useState('Home'),[menu,setMenu]=useState(''),[recent,setRecent]=useState([])
+ const [books,setBooks]=useState(null),[user,setUser]=useState(initialCfg.lastUser||'Local'),[now,setNow]=useState(new Date()),[error,setError]=useState('')
+ const [locked,setLocked]=useState(Boolean(initialCfg.requireLogin||initialCfg.mode==='host'||initialCfg.mode==='client'))
+ const [canCancelLogin,setCanCancelLogin]=useState(false)
+ const [portal,setPortal]=useState({mode:'local',url:'',token:'',deviceName:initialCfg.deviceName||'',portalName:'',status:'offline',clients:[],addresses:[]})
+ const [pendingSync,setPendingSync]=useState(null),[syncNotice,setSyncNotice]=useState(''),[calcOpen,setCalcOpen]=useState(false)
+ const booksRef=useRef(books)
+ useEffect(()=>{booksRef.current=books},[books])
+
+ const company=books?.companies.find(x=>x.id===books.settings.companyId)?.name||'',fy=books?.settings.fy||''
+ const pendingCarry=books?hasPendingCarryForward(books,books.settings.companyId,fy):null
+ const rollover=books?needsNewYearRollover(books):null
+
+ async function save(next){
+  if(portal.mode!=='local'&&portal.url){
+   try{
+    const res=await pushPortalBooks(portal.url,portal.token,next,portal.deviceName)
+    await mirrorBooks(res.books)
+    await saveLocalAutoBackup(res.books)
+    setBooks(res.books)
+    setPendingSync(null)
+    return res.books
+   }catch(err){
+    if(err.status===409&&err.data?.books){
+     await mirrorBooks(err.data.books)
+     await saveLocalAutoBackup(err.data.books)
+     setPendingSync({books:err.data.books,by:err.data.books?.lastSync?.by||'another PC',device:err.data.books?.lastSync?.device||'LAN'})
+    }
+    throw err
+   }
+  }
+  const saved=await writeBooks(next)
+  await saveLocalAutoBackup(saved)
+  setBooks(saved)
+  return saved
+ }
+
+ useEffect(()=>{
+  readBooks().then(b=>{
+   setBooks(b)
+   void saveLocalAutoBackup(b)
+  }).catch(e=>setError(e.message))
+ },[])
+
+ useEffect(()=>{
+  if(locked||portal.mode==='local'||!portal.url)return
+  const unsubscribe=subscribePortalEvents(portal.url,portal.token,portal.deviceName,{
+   onStatus:status=>setPortal(p=>({...p,status})),
+   onClients:clients=>setPortal(p=>({...p,clients})),
+   onUpdate:async payload=>{
+    const incoming=payload?.books
+    if(!incoming)return
+    if((incoming.revision||0)<=(booksRef.current?.revision||0))return
+    await mirrorBooks(incoming)
+    await saveLocalAutoBackup(incoming)
+    const dirty=Boolean(document.querySelector('form[data-dirty="true"]'))
+    if(dirty){
+     setPendingSync({books:incoming,by:payload.by||'Staff',device:payload.device||'LAN'})
+    }else{
+     setBooks(incoming)
+     setSyncNotice(`Synced from ${payload.device||'LAN'} (${payload.by||'Staff'})`)
+    }
+   }
+  })
+  return unsubscribe
+ },[locked,portal.mode,portal.url,portal.token,portal.deviceName])
+
+ useEffect(()=>{
+  if(!syncNotice)return
+  const t=setTimeout(()=>setSyncNotice(''),5000)
+  return()=>clearTimeout(t)
+ },[syncNotice])
+
+ function canLeave(){return !document.querySelector('form[data-dirty="true"]')||window.confirm('You have unsaved changes. Leave without saving?')}
+ function open(name){if(locked)return;name=aliases[name]||name;if(name==='Calculator'){setMenu('');setCalcOpen(v=>!v);return}if(!canLeave())return;setMenu('');setScreen(name);setRecent(r=>[name,...r.filter(x=>x!==name)].slice(0,8))}
+ function back(){if(locked)return;if(calcOpen){setCalcOpen(false);return}if(menu){setMenu('');return}if(!canLeave())return;const e=new Event('marg-back',{cancelable:true});if(!window.dispatchEvent(e))return;if(menu)setMenu('');else setScreen('Home')}
+
+ useEffect(()=>{const warn=e=>{e.preventDefault();e.returnValue=''};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn)},[])
+ useEffect(()=>{
+  if(locked){
+   const onEsc=e=>{
+    if(e.key==='Escape'&&(canCancelLogin||(portal.mode==='local'&&!(books?.users?.length)))){
+     e.preventDefault()
+     setLocked(false)
+     setCanCancelLogin(false)
+    }
+   }
+   window.addEventListener('keydown',onEsc)
+   return()=>window.removeEventListener('keydown',onEsc)
+  }
+  const handle=e=>{
+   if(e.target.closest('.pip-calc')){
+    if(e.key==='Escape'){e.preventDefault();setCalcOpen(false)}
+    else if(e.key==='F12'&&!e.ctrlKey&&!e.altKey&&!e.shiftKey){e.preventDefault();setCalcOpen(false)}
+    return
+   }
+   if(e.target.closest('nav')&&['ArrowLeft','ArrowRight'].includes(e.key)){
+    e.preventDefault()
+    const names=Object.keys(menus),current=menu||e.target.textContent,index=names.indexOf(current),next=names[(index+(e.key==='ArrowRight'?1:-1)+names.length)%names.length]
+    setMenu(next);return
+   }
+   if(e.altKey&&!e.ctrlKey&&!keymap['Alt+'+e.key.toLowerCase()]){
+    const match=Object.keys(menus).find(n=>access[n]===e.key.toLowerCase())
+    if(match){e.preventDefault();setMenu(match);return}
+   }
+   keyboard(e,open,back)
+  }
+  window.addEventListener('keydown',handle)
+  return()=>window.removeEventListener('keydown',handle)
+ })
+ useEffect(()=>{if(menu)document.querySelector('[role=menu] button')?.focus()},[menu])
+ useEffect(()=>{const t=setInterval(()=>setNow(new Date()),1000);return()=>clearInterval(t)},[])
+
+ async function handlePortalLogin(info){
+  await mirrorBooks(info.books)
+  await saveLocalAutoBackup(info.books)
+  setBooks(info.books)
+  setUser(info.user.name)
+  setPortal({
+   mode:info.mode,
+   url:info.url,
+   token:info.token,
+   deviceName:info.deviceName,
+   portalName:info.portalName,
+   status:'connecting',
+   clients:info.clients||[],
+   addresses:info.addresses||[]
+  })
+  setPendingSync(null)
+  setSyncNotice(`Logged in to ${info.portalName} (Rev ${info.books?.revision||0})`)
+  setLocked(false)
+  setCanCancelLogin(false)
+  setScreen('Home')
+ }
+
+ function handleLocalLogin(name){
+  setPortal({mode:'local',url:'',token:'',deviceName:'',portalName:'',status:'offline',clients:[],addresses:[]})
+  setUser(name)
+  setLocked(false)
+  setCanCancelLogin(false)
+  setScreen('Home')
+ }
+
+ async function handleStopHost(){
+  setPortal({mode:'local',url:'',token:'',deviceName:'',portalName:'',status:'offline',clients:[],addresses:[]})
+ }
+
+ if(!books)return <section>{error||'Loading local books…'}</section>
+
+ if(locked){
+  return <div className="shell">
+   <header><b>Estimator</b><span>Portal Login · {portal.mode==='local'?'Local':portal.portalName||'LAN'}</span></header>
+   <main><div className="title">Login & LAN Portal</div><Login books={books} save={save} portal={portal} onPortalLogin={handlePortalLogin} onLocalLogin={handleLocalLogin} onStopHost={handleStopHost} back={(canCancelLogin||(portal.mode==='local'&&!(books?.users?.length)))?()=>{setLocked(false);setCanCancelLogin(false)}:null} locked={!canCancelLogin}/></main>
+  </div>
+ }
+
+ const lanLabel=portal.mode==='local'
+  ?'Local'
+  :`LAN: ${portal.status==='live'?(portal.mode==='host'?`Live Host (${portal.clients.length})`:'Live'):portal.status}`
+
+ return <div className="shell">
+  <header>
+   <b>Estimator</b>
+   <div className="header-actions">
+    <span className="status-pill" title={syncNotice||'Connection status'}>{syncNotice||lanLabel}</span>
+    <span>{company} | {user} | <button type="button" onClick={()=>open('Financial Years')} title="Switch or Carry Forward Financial Year">FY {fy}</button></span>
+    <button type="button" onClick={()=>{setCanCancelLogin(true);setLocked(true)}}>Switch / Login</button>
+   </div>
+  </header>
+  <nav aria-label="Main menu">{Object.entries(menus).map(([name,entries])=><div className="menu" key={name}>
+   <button onClick={()=>setMenu(menu===name?'':name)} aria-expanded={menu===name}>{name.slice(0,name.toLowerCase().indexOf(access[name]))}<u>{name[name.toLowerCase().indexOf(access[name])]}</u>{name.slice(name.toLowerCase().indexOf(access[name])+1)}</button>
+   {menu===name&&<div role="menu" className="dropdown">{entries.map(item=><button role="menuitem" key={item} onClick={()=>open(item)}>{item}<small>{Object.keys(keymap).find(k=>keymap[k]===item)||''}</small></button>)}</div>}</div>)}</nav>
+  <main>
+   {pendingSync&&<div className="sync-banner" role="alert">
+    <span>New update from <b>{pendingSync.by}</b> ({pendingSync.device}) — Rev {pendingSync.books.revision}.</span>
+    <button type="button" onClick={()=>{setBooks(pendingSync.books);setPendingSync(null);setSyncNotice('Applied latest LAN update')}}>Apply Update</button>
+   </div>}
+   {pendingCarry&&<div className="sync-banner" role="alert">
+    <span>Changes detected in <b>FY {pendingCarry.fromFy}</b> since last carry forward. Carry forward updated data to <b>FY {pendingCarry.toFy}</b>?</span>
+    <div><button type="button" onClick={async()=>{await save(carryForwardFy(books,pendingCarry.fromFy,pendingCarry.toFy,{switchTo:false}));setSyncNotice(`Carried forward ${pendingCarry.fromFy} → ${pendingCarry.toFy}`)}}>Carry Forward Now</button> <button type="button" onClick={()=>open('Financial Years')}>Review</button></div>
+   </div>}
+   {rollover&&!pendingCarry&&<div className="sync-banner" role="status">
+    <span>New financial year <b>{rollover.toFy}</b> started on 1st April. Carry forward closing balances &amp; stock from <b>{rollover.fromFy}</b>?</span>
+    <div><button type="button" onClick={async()=>{await save(carryForwardFy(books,rollover.fromFy,rollover.toFy,{switchTo:true}));setSyncNotice(`Opened FY ${rollover.toFy}`)}}>Start &amp; Carry Forward</button> <button type="button" onClick={()=>open('Financial Years')}>Financial Years</button></div>
+   </div>}
+   <div className="title">{screen}</div>
+   {screen==='Home'?<div className="home"><section><h3>Most viewed reports</h3>{['Stock Status','Outstandings','Sale Register','Quotations/Estimates'].map(x=><p key={x}><button onClick={()=>open(x)}>{x}</button></p>)}<h3>Recently viewed reports</h3>{recent.map(x=><p key={x}><button onClick={()=>open(x)}>{x}</button></p>)}<article className="company"><h1>{company}</h1><p>{books.companies.find(c=>c.id===books.settings.companyId)?.address||'Address not configured'}</p><p>{now.toLocaleDateString('en-GB')} {now.toLocaleTimeString('en-IN')}</p><p>Financial year: {fy} (April – March)</p></article></section><aside role="menu" aria-label="Home actions">{homeButtons.map(x=><button key={x} onClick={()=>open(x)}>{x}</button>)}</aside></div>:
+   screen==='Change Company'?<CompanySelect books={books} save={save} back={back}/>:
+   screen==='Financial Years'?<FinancialYear books={books} save={save} back={back}/>:
+   (screen==='Change User'||screen==='LAN Portal')?<Login books={books} save={save} portal={portal} onPortalLogin={handlePortalLogin} onLocalLogin={name=>{setUser(name);back()}} onStopHost={handleStopHost} back={back}/>:
+   utilityNames.includes(screen)?<Utilities key={screen} screen={screen} books={books} save={save}/>:
+   ['GSTR-1','GSTR-3B','e-Way Data Sheet'].includes(screen)?<Gst key={`${screen}:${fy}`} screen={screen} books={books} save={save}/>:
+   reportNames.includes(screen)?<Reports key={`${screen}:${fy}`} screen={screen} books={books}/>:
+   [...tradeTypes,...cashTypes,'Modify Bill','Quotations/Estimates'].includes(screen)?<Documents key={`${screen}:${fy}`} screen={screen} books={books} save={save}/>:
+   masterTypes[screen]?<Masters key={screen} screen={screen} books={books} save={save}/>:
+   screen==='Exit'?<section><p>Are you sure you want to exit Estimator?</p><button onClick={()=>window.close()}>Exit</button><button onClick={back}>Cancel</button></section>:
+   <section><p>Not available</p><button onClick={back} autoFocus>Back (Esc)</button></section>}
+  </main>
+  <footer>F1 Company | Ctrl+I Items | Ctrl+L Parties | Alt+E Estimates | Ctrl+S Save | * Return row (estimate) | Enter Next/Confirm | Arrows Navigate | Esc Back</footer>
+  {calcOpen&&<PipCalculator onClose={()=>setCalcOpen(false)}/>}
+ </div>
+}

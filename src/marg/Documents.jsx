@@ -1,0 +1,39 @@
+import React,{useEffect,useRef,useState} from 'react'
+import Picker from './Picker'
+import DateInput from './DateInput'
+import DocumentForm from './DocumentForm'
+import {deleteDocument,convertQuote,quoteType} from './engine'
+import PrintDocument from './PrintDocument'
+import {today} from './store'
+import {money,displayDate} from './money'
+export default function Documents({screen,books,save}){
+ const [draft,setDraft]=useState(null),[selected,setSelected]=useState(''),[error,setError]=useState(''),[remove,setRemove]=useState(false),[print,setPrint]=useState(null),[convert,setConvert]=useState(false),[billDate,setBillDate]=useState(today()),[from,setFrom]=useState(books.settings.fy.split('-')[0]+'-04-01'),[to,setTo]=useState(books.settings.fy.split('-')[1]+'-03-31'),[status,setStatus]=useState(''),[party,setParty]=useState('')
+ const tbodyRef=useRef(null)
+ useEffect(()=>{const back=e=>{if(draft||remove||print||convert){e.preventDefault();setDraft(null);setRemove(false);setPrint(null);setConvert(false)}};window.addEventListener('marg-back',back);return()=>window.removeEventListener('marg-back',back)},[draft,remove,print,convert])
+ const parties=books.parties.filter(p=>p.companyId===books.settings.companyId)
+ const rows=books.documents.filter(d=>d.companyId===books.settings.companyId&&(screen==='Modify Bill'?d.type!=='Quotations/Estimates':d.type===screen)&&(!from||d.date>=from)&&(!to||d.date<=to)&&(!status||d.status===status)&&(!party||d.partyId===party))
+ const chosen=rows.find(x=>x.id===selected)
+ async function deletion(){try{await save(deleteDocument(books,selected));setRemove(false)}catch(e){setError(e.message)}}
+ async function conversion(){try{await save(convertQuote(books,selected,billDate));setConvert(false);setError('')}catch(e){setError(e.message)}}
+ function move(dir){
+  if(!rows.length)return
+  const cur=rows.findIndex(x=>x.id===selected)
+  const next=cur===-1?(dir>0?0:rows.length-1):(cur+dir+rows.length)%rows.length
+  setSelected(rows[next].id)
+  const tr=tbodyRef.current?.children[next]
+  tr?.focus();tr?.scrollIntoView({block:'nearest'})
+ }
+ function onKey(e){
+  if(['ArrowDown','ArrowUp'].includes(e.key)&&e.target.tagName!=='SELECT'){e.preventDefault();move(e.key==='ArrowDown'?1:-1);return}
+  const mod=e.ctrlKey||e.metaKey,k=e.key.toLowerCase()
+  if(mod&&k==='n'){e.preventDefault();setDraft({type:screen==='Modify Bill'?'Sale Bill':screen})}
+  else if(((mod&&k==='e')||e.key==='F2')&&chosen&&!chosen.convertedTo){e.preventDefault();setDraft(chosen)}
+  else if(mod&&k==='p'&&chosen){e.preventDefault();setPrint(chosen)}
+  else if(mod&&k==='d'&&screen===quoteType&&chosen){e.preventDefault();setDraft({...chosen,id:undefined,number:undefined,created:undefined,convertedTo:undefined,sourceId:undefined,status:'draft',date:today(),validUntil:today()})}
+  else if(mod&&k==='b'&&screen===quoteType&&chosen&&!chosen.convertedTo){e.preventDefault();setConvert(true)}
+  else if((e.key==='Delete'&&(e.ctrlKey||!['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)))&&chosen&&!chosen.convertedTo){e.preventDefault();setRemove(true)}
+ }
+ if(print)return <PrintDocument doc={print} books={books} back={()=>setPrint(null)}/>
+ if(draft)return <DocumentForm books={books} save={save} draft={draft} cancel={()=>setDraft(null)}/>
+ return <section onKeyDown={onKey}>{error&&<p className="error" role="alert">{error}</p>}<div className="toolbar"><button title="Ctrl+N" onClick={()=>setDraft({type:screen==='Modify Bill'?'Sale Bill':screen})}>New</button><button title="Ctrl+E or F2" disabled={!chosen||!!chosen.convertedTo} onClick={()=>setDraft(chosen)}>Modify</button><button title="Delete" disabled={!chosen||!!chosen.convertedTo} onClick={()=>setRemove(true)}>Delete</button><button title="Ctrl+P" disabled={!chosen} onClick={()=>setPrint(chosen)}>Print/PDF</button>{screen===quoteType&&<><button title="Ctrl+D" disabled={!chosen} onClick={()=>setDraft({...chosen,id:undefined,number:undefined,created:undefined,convertedTo:undefined,sourceId:undefined,status:'draft',date:today(),validUntil:today()})}>Duplicate</button><button title="Ctrl+B" disabled={!chosen||!!chosen.convertedTo} onClick={()=>setConvert(true)}>Convert to Bill</button></>}</div><div className="toolbar"><label>From<DateInput value={from} onChange={setFrom}/></label><label>To<DateInput value={to} onChange={setTo}/></label><Picker label="Party filter" rows={parties} value={party} onChange={setParty} placeholder="All parties" emptyLabel="All parties"/>{screen===quoteType&&<label>Status filter<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{['draft','sent','accepted','rejected'].map(s=><option key={s}>{s}</option>)}</select></label>}</div>{convert&&<div className="toolbar"><span>Convert accepted quotation {chosen?.number}</span><label>Bill date<DateInput value={billDate} onChange={setBillDate}/></label><button onClick={conversion}>Confirm conversion</button><button onClick={()=>setConvert(false)}>Cancel</button></div>}{remove&&<p>Delete {chosen?.number}? <button onClick={deletion}>Confirm delete</button><button onClick={()=>setRemove(false)}>Cancel</button></p>}<table><thead><tr><th>Number</th><th>Date</th><th>Type</th><th>Party / Narration</th><th>Status</th><th>Total ₹</th></tr></thead><tbody ref={tbodyRef}>{rows.map(d=><tr tabIndex={0} className={selected===d.id?'selected':''} key={d.id} onFocus={()=>setSelected(d.id)} onClick={()=>setSelected(d.id)} onDoubleClick={()=>setDraft(d)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();setDraft(d)}}}><td>{d.number}</td><td>{displayDate(d.date)}</td><td>{d.type}</td><td>{books.parties.find(p=>p.id===d.partyId)?.name||d.narration||'—'}</td><td>{d.convertedTo?'Converted':d.status}</td><td className="number">{money(d.total||0)}</td></tr>)}</tbody></table>{!rows.length&&<p>No documents. Choose New to start.</p>}<p><small>↑↓: navigate list · Enter: open · Ctrl+N: New · Ctrl+E/F2: Modify · Ctrl+P: Print/PDF{screen===quoteType?' · Ctrl+D: Duplicate · Ctrl+B: Convert':''} · Del: Delete</small></p></section>
+}

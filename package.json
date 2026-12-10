@@ -1,0 +1,81 @@
+{
+  "name": "marg-pharma-erp",
+  "version": "2.0.0",
+  "description": "Keyboard-first local pharma distributor ERP with quotations and integer-paise accounting.",
+  "author": "Local ERP Project",
+  "license": "MIT",
+  "type": "module",
+  "main": "electron/main.mjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "start": "npm run build && electron .",
+    "electron:dev": "electron .",
+    "lint": "eslint src/marg src/main.jsx electron tests/marg vite.config.js --max-warnings 0",
+    "test:unit": "node --test tests/marg/money.test.mjs",
+    "test:ui": "node tests/marg/shell.mjs && node tests/marg/transactions.mjs && node tests/marg/import.mjs && node tests/marg/navigation.mjs",
+    "test": "npm run test:unit && npm run build && npm run test:ui",
+    "dist:linux": "npm run build && electron-builder --linux AppImage --x64 --publish never",
+    "dist:win": "npm run build && electron-builder --win nsis portable --x64 --publish never",
+    "test:appimage": "node tests/marg/appimage.mjs"
+  },
+  "build": {
+    "appId": "local.marg.pharma",
+    "productName": "Marg Pharma ERP",
+    "asar": true,
+    "npmRebuild": false,
+    "directories": {
+      "output": "release",
+      "buildResources": "packaging/marg"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json",
+      "LICENSE"
+    ],
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Office",
+      "icon": "packaging/marg/icon.png",
+      "artifactName": "Marg-Pharma-ERP-${version}-linux-${arch}.${ext}"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "packaging/marg/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Marg-Pharma-ERP-${version}-Setup-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Marg-Pharma-ERP-${version}-Portable-${arch}.${ext}"
+    }
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@vitejs/plugin-react": "^5.2.0",
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.4.24",
+    "globals": "^16.5.0",
+    "playwright": "^1.65.1",
+    "vite": "^7.3.8"
+  }
+}

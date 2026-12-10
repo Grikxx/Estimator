@@ -1,0 +1,383 @@
+import http from 'node:http'
+import {mkdir,readdir,readFile,rename,rm,stat,writeFile} from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import {pbkdf2 as pbkdf2Cb,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto'
+import {promisify} from 'node:util'
+
+const pbkdf2=promisify(pbkdf2Cb)
+const MAX_BODY=25*1024*1024
+const MAX_BACKUPS=20
+
+function today(){
+ const d=new Date()
+ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
+}
+
+function financialYear(date=today()){
+ const [y,m]=date.split('-').map(Number)
+ return m<4?`${y-1}-${y}`:`${y}-${y+1}`
+}
+
+export function defaultBooks(){
+ return {
+  version:1,
+  revision:0,
+  companies:[{id:'company-1',name:'SSB pharma',address:'Aligarh, Uttar Pradesh, India 202001',state:'27',gstin:''}],
+  parties:[],
+  items:[],
+  groups:[{id:'debtors',name:'Sundry Debtors',kind:'Debtor'},{id:'creditors',name:'Sundry Creditors',kind:'Creditor'}],
+  documents:[],
+  users:[],
+  notes:'',
+  narrations:'',
+  directory:[],
+  settings:{companyId:'company-1',fy:financialYear()}
+ }
+}
+
+export async function hashPasswordNode(password,salt){
+ const derived=await pbkdf2(String(password),String(salt),100000,32,'sha256')
+ return derived.toString('hex')
+}
+
+function safeEqualHex(a,b){
+ if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false
+ try{
+  const enc=new TextEncoder()
+  return timingSafeEqual(enc.encode(a),enc.encode(b))
+ }catch{
+  return false
+ }
+}
+
+async function atomicWriteJson(filePath,data){
+ await mkdir(path.dirname(filePath),{recursive:true})
+ const tmp=`${filePath}.${randomBytes(6).toString('hex')}.tmp`
+ await writeFile(tmp,JSON.stringify(data,null,2),'utf8')
+ await rename(tmp,filePath)
+}
+
+export async function saveAutoBackup(userDataDir,books){
+ if(!userDataDir||!books)return null
+ const dir=path.join(userDataDir,'auto-backups')
+ await mkdir(dir,{recursive:true})
+ const latestPath=path.join(dir,'latest-backup.json')
+ let shouldWriteTimestamped=true
+ try{
+  const prev=JSON.parse(await readFile(latestPath,'utf8'))
+  if((prev?.revision||0)===(books.revision||0)&&prev?.lastSync?.at===books?.lastSync?.at){
+   shouldWriteTimestamped=false
+  }
+ }catch{
+  // First backup on this machine
+ }
+ await atomicWriteJson(latestPath,books)
+ const now=new Date()
+ if(shouldWriteTimestamped){
+  const stamp=now.toISOString().replace(/[:.]/g,'-')
+  const rev=books.revision||0
+  await atomicWriteJson(path.join(dir,`backup-rev${rev}-${stamp}.json`),books)
+  const entries=(await readdir(dir)).filter(f=>f.startsWith('backup-')&&f.endsWith('.json')).sort()
+  while(entries.length>MAX_BACKUPS){
+   const oldest=entries.shift()
+   await rm(path.join(dir,oldest),{force:true})
+  }
+ }
+ return getBackupInfo(userDataDir)
+}
+
+export async function getBackupInfo(userDataDir){
+ const dir=path.join(userDataDir,'auto-backups')
+ try{
+  const files=(await readdir(dir)).filter(f=>f.startsWith('backup-')&&f.endsWith('.json'))
+  let latestAt=null
+  try{
+   const s=await stat(path.join(dir,'latest-backup.json'))
+   latestAt=s.mtime.toISOString()
+  }catch{
+   latestAt=null
+  }
+  return {dir,count:files.length,latestAt}
+ }catch{
+  return {dir,count:0,latestAt:null}
+ }
+}
+
+export function getLanAddresses(port){
+ const nets=os.networkInterfaces(),urls=[]
+ for(const list of Object.values(nets)){
+  for(const info of list||[]){
+   if(info.family==='IPv4'&&!info.internal){
+    urls.push(`http://${info.address}:${port}`)
+   }
+  }
+ }
+ return urls
+}
+
+function readJsonBody(req){
+ return new Promise((resolve,reject)=>{
+  let size=0
+  const chunks=[]
+  req.on('data',chunk=>{
+   size+=chunk.length
+   if(size>MAX_BODY){reject(Error('Payload too large'));req.destroy();return}
+   chunks.push(chunk)
+  })
+  req.on('end',()=>{
+   try{
+    const text=chunks.map(c=>c.toString('utf8')).join('')
+    resolve(text?JSON.parse(text):{})
+   }catch{
+    reject(Error('Invalid JSON'))
+   }
+  })
+  req.on('error',reject)
+ })
+}
+
+function sendJson(res,status,payload){
+ res.writeHead(status,{
+  'Content-Type':'application/json; charset=utf-8',
+  'Access-Control-Allow-Origin':'*',
+  'Access-Control-Allow-Headers':'Content-Type, Authorization',
+  'Access-Control-Allow-Methods':'GET, POST, OPTIONS',
+  'Cache-Control':'no-store'
+ })
+ res.end(JSON.stringify(payload))
+}
+
+export function createLanServer(userDataDir){
+ const dbPath=path.join(userDataDir,'lan-portal','portal-db.json')
+ let server=null
+ let db=null
+ let activePort=47821
+ let portalName='Office LAN Portal'
+ const sessions=new Map()
+ const clients=new Map()
+ let heartbeat=null
+
+ async function loadOrInitDb(seedState){
+  try{
+   const raw=await readFile(dbPath,'utf8')
+   db=JSON.parse(raw)
+  }catch{
+   db=seedState&&seedState.version===1?{...seedState}:defaultBooks()
+   await atomicWriteJson(dbPath,db)
+  }
+  return db
+ }
+
+ function broadcast(eventName,data){
+  const line=`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`
+  for(const [id,client] of clients.entries()){
+   try{
+    client.res.write(line)
+   }catch{
+    clients.delete(id)
+   }
+  }
+ }
+
+ function getSession(req,urlObj){
+  const auth=req.headers.authorization||''
+  const bearer=auth.startsWith('Bearer ')?auth.slice(7).trim():''
+  const token=bearer||urlObj.searchParams.get('token')||''
+  if(!token)return null
+  return sessions.get(token)||null
+ }
+
+ function connectedList(){
+  return Array.from(clients.values()).map(c=>({
+   id:c.id,
+   user:c.user,
+   device:c.device,
+   ip:c.ip,
+   connectedAt:c.connectedAt
+  }))
+ }
+
+ async function handleRequest(req,res){
+  if(req.method==='OPTIONS'){
+   res.writeHead(204,{
+    'Access-Control-Allow-Origin':'*',
+    'Access-Control-Allow-Headers':'Content-Type, Authorization',
+    'Access-Control-Allow-Methods':'GET, POST, OPTIONS'
+   })
+   res.end()
+   return
+  }
+  const urlObj=new URL(req.url||'/','http://127.0.0.1')
+  const pathname=urlObj.pathname
+  try{
+   if(req.method==='GET'&&pathname==='/api/health'){
+    return sendJson(res,200,{
+     ok:true,
+     portalName,
+     version:1,
+     revision:db?.revision||0,
+     hasUsers:(db?.users?.length||0)>0,
+     userCount:db?.users?.length||0,
+     hostName:os.hostname(),
+     addresses:getLanAddresses(activePort),
+     clients:connectedList()
+    })
+   }
+
+   if(req.method==='POST'&&pathname==='/api/login'){
+    const body=await readJsonBody(req)
+    const username=String(body.username||'').trim()
+    const password=String(body.password||'')
+    const deviceName=String(body.deviceName||'Workstation').trim()||'Workstation'
+    const users=db.users||[]
+    let matched=null
+
+    if(!users.length){
+     if(!username||password.length<4){
+      return sendJson(res,400,{error:'Create an admin account: username and password (min 4 chars) required.'})
+     }
+     const salt=randomBytes(16).toString('hex')
+     const hash=await hashPasswordNode(password,salt)
+     matched={id:randomUUID(),name:username,role:'admin',salt,hash,createdAt:new Date().toISOString()}
+     db={...db,users:[matched],revision:(db.revision||0)+1,lastSync:{by:username,device:deviceName,at:new Date().toISOString()}}
+     await atomicWriteJson(dbPath,db)
+     await saveAutoBackup(userDataDir,db)
+     broadcast('books-updated',{books:db,by:username,device:deviceName,at:db.lastSync.at})
+    }else{
+     const found=users.find(u=>u.name.toLowerCase()===username.toLowerCase())
+     if(!found)return sendJson(res,401,{error:'Invalid username or password'})
+     const hash=await hashPasswordNode(password,found.salt)
+     if(!safeEqualHex(hash,found.hash))return sendJson(res,401,{error:'Invalid username or password'})
+     matched=found
+    }
+
+    const token=randomBytes(24).toString('hex')
+    sessions.set(token,{userId:matched.id,username:matched.name,role:matched.role||'staff',deviceName})
+    return sendJson(res,200,{
+     ok:true,
+     token,
+     portalName,
+     user:{id:matched.id,name:matched.name,role:matched.role||'admin'},
+     books:db,
+     clients:connectedList()
+    })
+   }
+
+   const session=getSession(req,urlObj)
+   if((db?.users?.length||0)>0&&!session){
+    return sendJson(res,401,{error:'Authentication required. Please log in.'})
+   }
+
+   if(req.method==='GET'&&pathname==='/api/books'){
+    return sendJson(res,200,{ok:true,books:db,portalName,clients:connectedList()})
+   }
+
+   if(req.method==='POST'&&pathname==='/api/books'){
+    const body=await readJsonBody(req)
+    const incoming=body?.state
+    if(!incoming||incoming.version!==1)return sendJson(res,400,{error:'Invalid books payload'})
+    const expectedRev=db.revision||0
+    const gotRev=incoming.revision||0
+    if(expectedRev!==gotRev){
+     return sendJson(res,409,{
+      error:'Another computer saved newer changes. Latest data has been fetched.',
+      books:db
+     })
+    }
+    const actor=session?.username||body?.user||'Local'
+    const device=String(body?.deviceName||session?.deviceName||'Workstation')
+    const at=new Date().toISOString()
+    const next={
+     ...incoming,
+     revision:expectedRev+1,
+     lastSync:{by:actor,device,at}
+    }
+    db=next
+    await atomicWriteJson(dbPath,db)
+    await saveAutoBackup(userDataDir,db)
+    broadcast('books-updated',{books:db,by:actor,device,at})
+    return sendJson(res,200,{ok:true,books:db})
+   }
+
+   if(req.method==='GET'&&pathname==='/api/events'){
+    const clientId=randomUUID()
+    const device=urlObj.searchParams.get('device')||session?.deviceName||'Workstation'
+    const user=session?.username||'Guest'
+    const ip=req.socket?.remoteAddress||''
+    res.writeHead(200,{
+     'Content-Type':'text/event-stream',
+     'Cache-Control':'no-cache',
+     Connection:'keep-alive',
+     'Access-Control-Allow-Origin':'*'
+    })
+    res.write(`event: connected\ndata: ${JSON.stringify({clientId,revision:db?.revision||0,portalName})}\n\n`)
+    clients.set(clientId,{id:clientId,res,user,device,ip,connectedAt:new Date().toISOString()})
+    broadcast('clients-updated',{clients:connectedList()})
+    req.on('close',()=>{
+     clients.delete(clientId)
+     broadcast('clients-updated',{clients:connectedList()})
+    })
+    return
+   }
+
+   return sendJson(res,404,{error:'Not found'})
+  }catch(e){
+   return sendJson(res,500,{error:e?.message||'Server error'})
+  }
+ }
+
+ async function start({port=47821,name='Office LAN Portal',seedState=null}={}){
+  if(server)await stop()
+  activePort=Number(port)||47821
+  portalName=String(name||'Office LAN Portal').trim()||'Office LAN Portal'
+  await loadOrInitDb(seedState)
+  await saveAutoBackup(userDataDir,db)
+  server=http.createServer((req,res)=>{void handleRequest(req,res)})
+  await new Promise((resolve,reject)=>{
+   server.once('error',reject)
+   server.listen(activePort,'0.0.0.0',()=>{
+    server.off('error',reject)
+    resolve()
+   })
+  })
+  heartbeat=setInterval(()=>{
+   for(const [id,client] of clients.entries()){
+    try{client.res.write(': ping\n\n')}catch{clients.delete(id)}
+   }
+  },20000)
+  return status()
+ }
+
+ async function stop(){
+  if(heartbeat){clearInterval(heartbeat);heartbeat=null}
+  for(const client of clients.values()){
+   try{client.res.end()}catch{
+    // ignore
+   }
+  }
+  clients.clear()
+  sessions.clear()
+  if(server){
+   const s=server
+   server=null
+   await new Promise(resolve=>s.close(()=>resolve()))
+  }
+  return status()
+ }
+
+ function status(){
+  return {
+   running:Boolean(server),
+   port:activePort,
+   portalName,
+   addresses:server?getLanAddresses(activePort):[],
+   localUrl:server?`http://127.0.0.1:${activePort}`:'',
+   clients:connectedList(),
+   revision:db?.revision||0,
+   hasUsers:(db?.users?.length||0)>0
+  }
+ }
+
+ return {start,stop,status,getDbPath:()=>dbPath}
+}
