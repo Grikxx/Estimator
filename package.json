@@ -2,7 +2,7 @@
   "name": "marg-pharma-erp",
   "version": "2.0.0",
   "description": "Keyboard-first local pharma distributor ERP with quotations and integer-paise accounting.",
-  "author": "Local ERP Project",
+  "author": "Grikxx",
   "license": "MIT",
   "type": "module",
   "main": "electron/main.mjs",
@@ -24,8 +24,9 @@
     "test:appimage": "node tests/marg/appimage.mjs"
   },
   "build": {
-    "appId": "local.marg.pharma",
-    "productName": "Marg Pharma ERP",
+    "appId": "local.grikxx.estimator",
+    "productName": "Estimator",
+    "copyright": "Copyright © 2026 Grikxx",
     "asar": true,
     "npmRebuild": false,
     "directories": {
@@ -44,7 +45,7 @@
       ],
       "category": "Office",
       "icon": "packaging/marg/icon.png",
-      "artifactName": "Marg-Pharma-ERP-${version}-linux-${arch}.${ext}"
+      "artifactName": "estimator.${ext}"
     },
     "win": {
       "target": [
@@ -56,10 +57,10 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "Marg-Pharma-ERP-${version}-Setup-${arch}.${ext}"
+      "artifactName": "estimator-setup.${ext}"
     },
     "portable": {
-      "artifactName": "Marg-Pharma-ERP-${version}-Portable-${arch}.${ext}"
+      "artifactName": "estimator.${ext}"
     }
   },
   "dependencies": {

@@ -73,15 +73,16 @@ function EstimatePaper({doc,books,party,company,prefs}){
         <thead>
          <tr style={{borderBottom:'1px solid #000',background:'#fff',fontSize:'10px',fontWeight:700}}>
           <th style={{...cellStyle,width:'4%',textAlign:'left',background:'#fff'}}>Sn.</th>
-          <th style={{...cellStyle,width:'6%',textAlign:'right',background:'#fff'}}>Qty.</th>
-          <th style={{...cellStyle,width:'6.5%',textAlign:'left',background:'#fff'}}>Pack</th>
-          <th style={{...cellStyle,width:'29.5%',textAlign:'left',background:'#fff'}}>Product</th>
-          <th style={{...cellStyle,width:'10.5%',textAlign:'left',background:'#fff'}}>Batch</th>
+          <th style={{...cellStyle,width:'5.5%',textAlign:'right',background:'#fff'}}>Qty.</th>
+          <th style={{...cellStyle,width:'6%',textAlign:'left',background:'#fff'}}>Pack</th>
+          <th style={{...cellStyle,width:'26.5%',textAlign:'left',background:'#fff'}}>Product</th>
+          <th style={{...cellStyle,width:'9.5%',textAlign:'left',background:'#fff'}}>Batch</th>
           <th style={{...cellStyle,width:'5.5%',textAlign:'left',background:'#fff'}}>Exp.</th>
-          <th style={{...cellStyle,width:'6.5%',textAlign:'left',background:'#fff'}}>HSN</th>
-          <th style={{...cellStyle,width:'8%',textAlign:'right',background:'#fff'}}>MRP</th>
-          <th style={{...cellStyle,width:'8%',textAlign:'right',background:'#fff'}}>Rate</th>
-          <th style={{...cellStyle,width:'6.5%',textAlign:'right',background:'#fff'}}>NRATE</th>
+          <th style={{...cellStyle,width:'6%',textAlign:'left',background:'#fff'}}>HSN</th>
+          <th style={{...cellStyle,width:'7.5%',textAlign:'right',background:'#fff'}}>MRP</th>
+          <th style={{...cellStyle,width:'7.5%',textAlign:'right',background:'#fff'}}>Rate</th>
+          <th style={{...cellStyle,width:'6%',textAlign:'right',background:'#fff'}}>Disc%</th>
+          <th style={{...cellStyle,width:'7%',textAlign:'right',background:'#fff'}}>NRATE</th>
           <th style={{...cellStyle,width:'9%',textAlign:'right',borderRight:'none',background:'#fff'}}>N.Amoun</th>
          </tr>
         </thead>
@@ -89,7 +90,7 @@ function EstimatePaper({doc,books,party,company,prefs}){
          {chunk.map((row,rIdx)=>{
           if(row.kind==='returnHeader'){
            return <tr key={`rh-${rIdx}`} style={{borderTop:'1px dashed #000',borderBottom:'1px dashed #000',background:'#f8fafc'}}>
-            <td colSpan={11} style={{padding:'2px 5px',fontSize:'9.5px',fontWeight:700}}>RETURN ITEMS (CR/DR NOTE ADJUSTMENT)</td>
+            <td colSpan={12} style={{padding:'2px 5px',fontSize:'9.5px',fontWeight:700}}>RETURN ITEMS (CR/DR NOTE ADJUSTMENT)</td>
            </tr>
           }
           if(row.kind==='return'){
@@ -105,6 +106,7 @@ function EstimatePaper({doc,books,party,company,prefs}){
             <td style={{...cellStyle,borderBottom:'none'}}>{ret.hsn||''}</td>
             <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>—</td>
             <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n3(r)}</td>
+            <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n2(ret.disc||0)}</td>
             <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n2(nrate)}</td>
             <td style={{...cellStyle,textAlign:'right',borderRight:'none',borderBottom:'none',fontWeight:600}}>-{n2(amt)}</td>
            </tr>
@@ -122,12 +124,13 @@ function EstimatePaper({doc,books,party,company,prefs}){
            <td style={{...cellStyle,textAlign:'left',borderBottom:'none'}}>{l.hsn||item?.hsn||''}</td>
            <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n2(mrp)}</td>
            <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n3(rate)}</td>
+           <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n2(l.disc||0)}</td>
            <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n2(nrate)}</td>
            <td style={{...cellStyle,textAlign:'right',borderRight:'none',borderBottom:'none'}}>{n2(lineAmt)}</td>
           </tr>
          })}
          {Array.from({length:padCount}).map((_,i)=><tr key={`pad-${i}`} style={{height:'17px'}}>
-          {Array.from({length:11}).map((__,c)=><td key={c} style={{...cellStyle,borderRight:c===10?'none':'1px solid #000',borderBottom:'none'}}>&nbsp;</td>)}
+          {Array.from({length:12}).map((__,c)=><td key={c} style={{...cellStyle,borderRight:c===11?'none':'1px solid #000',borderBottom:'none'}}>&nbsp;</td>)}
          </tr>)}
         </tbody>
        </table>

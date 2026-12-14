@@ -8,7 +8,7 @@ export const schemas={
 }
 export function validateMaster(type,row,books){
  if(!row.name?.trim())throw Error('Name is required')
- if(books[type].some(x=>x.id!==row.id&&(type==='companies'||type==='groups'||x.companyId===row.companyId)&&(type==='items'?x.code===row.code&&x.batch===row.batch:(x.name||'').toLowerCase()===row.name.toLowerCase())))throw Error('Duplicate master record')
+ if(books[type].some(x=>x.id!==row.id&&(type==='companies'||type==='groups'||x.companyId===row.companyId)&&(type==='items'&&(row.code||row.batch)?x.code===row.code&&x.batch===row.batch:(x.name||'').toLowerCase()===row.name.toLowerCase())))throw Error('Duplicate master record')
  if(['companies','parties'].includes(type)){
  if(!/^(0[1-9]|[12]\d|3[0-8]|97)$/.test(row.state))throw Error('Enter valid two-digit Indian state code')
  if(row.gstin&&!/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(row.gstin))throw Error('Invalid GSTIN format')
@@ -16,8 +16,8 @@ export function validateMaster(type,row,books){
  }
  if(type==='parties')row.openingPaise=decimal(row.opening||'0')
  if(type==='items'){
- if(!row.code||!row.batch||!/^\d{4,8}$/.test(row.hsn)||!row.expiry)throw Error('Code, batch, expiry and HSN (4–8 digits) required')
- validDate(row.expiry)
+ if(row.hsn&&!/^\d{4,8}$/.test(row.hsn))throw Error('HSN must be 4–8 digits')
+ if(row.expiry)validDate(row.expiry)
  const tax=decimal(row.tax||'0');if(tax<0||tax>10000)throw Error('GST must be between 0 and 100 percent')
  for(const k of ['rate','cost','mrp']){row[k+'Paise']=decimal(row[k]||'0');if(row[k+'Paise']<0)throw Error('Rates cannot be negative')}
  for(const k of ['openingQty','reorder']){row[k+'Milli']=decimal(row[k]||'0',3);if(row[k+'Milli']<0)throw Error('Quantity cannot be negative')}

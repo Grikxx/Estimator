@@ -10,7 +10,7 @@ Keyboard-first local pharma distributor ERP & estimator with quotations/estimate
 - **Billing & Accounting:** Sales, Purchases, Challans, Sale/Purchase Returns, Receipts, Payments, Vouchers, Cheques / P.D. Cheques, Stock valuation, Trial Balance, P&L, Balance Sheet, FIFO Ageing, and GSTR-1 / GSTR-3B / e-Way exports.
 - **CSV Import:** Import Parties (`clients`) and Items (`products`) from CSV with template download, preview, error report export, and optional **Skip validation** mode.
 - **Local-First & Private:** All data is stored locally in IndexedDB (`marg-pharma-v1`) with salted PBKDF2 user login and JSON Backup/Restore.
-- **LAN Multi-Computer Sync & Auto-Backup:** Run one PC as the **Host LAN Server** (`Digital → LAN Portal` or **Switch / Login**) and connect other office PCs on the same Wi-Fi/LAN. Every login fetches the latest database, every save broadcasts live updates over Server-Sent Events (SSE) to all connected PCs, and each computer automatically saves rolling JSON backups (`auto-backups/`) on every login, save, and sync.
+- **LAN Multi-Computer Sync & Auto-Backup:** Run one PC as the **Host LAN Server** (`Digital → LAN Portal` or **Switch / Login**) and connect other office PCs on the same Wi-Fi/LAN. Every login fetches the latest database, every save broadcasts live updates over Server-Sent Events (SSE) to almakel connected PCs, and each computer automatically saves rolling JSON backups (`auto-backups/`) on every login, save, and sync.
 
 ---
 
