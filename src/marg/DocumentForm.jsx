@@ -9,10 +9,10 @@ import {calculate,fixed,money} from './money'
 import {cashTypes,quoteType,replay,saveDocument} from './engine'
 import {validateMaster} from './masters'
 import {today,financialYear} from './store'
-export default function DocumentForm({books,save,draft,cancel}){
+export default function DocumentForm({books,save,draft,cancel,onPrint}){
  const initialDate=financialYear(today())===books.settings.fy?today():books.settings.fy.split('-')[0]+'-04-01'
  const [d,setD]=useState({...draft,lines:draft.lines||[blankLine()],returnLines:draft.returnLines||[],date:draft.date||initialDate,validUntil:draft.validUntil||initialDate,dueDate:draft.dueDate||draft.date||initialDate,status:draft.status||'draft',amount:draft.amount||'0',debit:draft.debit||(draft.type==='Payment'?'':'cash'),credit:draft.credit||(draft.type==='Payment'?'cash':''),terms:draft.terms||'Rates valid until the validity date. Subject to stock availability.'}),[error,setError]=useState(''),[busy,setBusy]=useState(false),[dirty,setDirty]=useState(false),[qc,setQc]=useState(null),[qcError,setQcError]=useState('')
- const focusTarget=useRef('')
+ const focusTarget=useRef(''),saveRef=useRef(null)
  const patch=p=>{setDirty(true);setD({...d,...p})},cash=cashTypes.includes(d.type),quote=d.type===quoteType,companyId=books.settings.companyId,parties=books.parties.filter(x=>x.companyId===companyId),items=books.items.filter(x=>x.companyId===companyId)
  function openQc(type,name,extra={}){
   const companyState=books.companies.find(c=>c.id===companyId)?.state||'27'
@@ -40,6 +40,27 @@ export default function DocumentForm({books,save,draft,cancel}){
  useEffect(()=>{if(cash)return;const add=()=>{setDirty(true);focusTarget.current='sale';setD(current=>({...current,lines:[...(current.lines||[]),blankLine()]}))};window.addEventListener('marg-add-item',add);return()=>window.removeEventListener('marg-add-item',add)},[cash])
  useEffect(()=>{if(!quote)return;const add=()=>{setDirty(true);focusTarget.current='return';setD(current=>({...current,returnLines:[...(current.returnLines||[]),blankLine()]}))};window.addEventListener('marg-return-item',add);return()=>window.removeEventListener('marg-return-item',add)},[quote])
  async function submit(e){e.preventDefault();setBusy(true);try{await save(saveDocument(books,d));setDirty(false);cancel()}catch(e){setError(e.message)}finally{setBusy(false)}}
+ async function saveAndPrint(){
+  setBusy(true);setError('')
+  try{
+   const id=d.id||crypto.randomUUID()
+   const next=saveDocument(books,{...d,id})
+   await save(next)
+   setDirty(false)
+   const saved=next.documents.find(x=>x.id===id)
+   if(onPrint&&saved)onPrint(saved)
+   else cancel()
+  }catch(e){setError(e.message)}finally{setBusy(false)}
+ }
+ useEffect(()=>{
+  const onKey=e=>{
+   if(e.defaultPrevented||qc||busy||e.target.closest('.pip-calc,[role="menu"]'))return
+   if(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();saveAndPrint();return}
+   if(e.key==='End'&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey){e.preventDefault();saveRef.current?.focus()}
+  }
+  window.addEventListener('keydown',onKey)
+  return()=>window.removeEventListener('keydown',onKey)
+ })
  const accounts=[{id:'cash',name:'Cash'},{id:'bank',name:'Bank'},...parties]
  return <form data-dirty={dirty?'true':undefined} data-quotation={quote?'true':undefined} onSubmit={submit}><h3>{d.id?'Modify':'New'} {d.type} · {d.number||'Auto number on save'}</h3>{(error||mathError)&&<p role="alert" className="error">{error||mathError}</p>}
  <label>Date<DateInput value={d.date} required onChange={date=>patch({date})}/></label>
@@ -68,6 +89,6 @@ export default function DocumentForm({books,save,draft,cancel}){
   <div className="toolbar"><button type="button" onClick={saveQc}>Save &amp; Select (Enter)</button><button type="button" onClick={()=>setQc(null)}>Cancel (Esc)</button></div>
  </div>}
  {totals&&<div className="total">Taxable: ₹{money(totals.net)} · CGST: {money(totals.cgst)} · SGST: {money(totals.sgst)} · IGST: {money(totals.igst)} · Round: {money(totals.rounding)}{quote&&<p>Sale value ₹{money(totals.salesTotal)} − Return credit ₹{money(totals.returnsTotal)}</p>}<h3>{quote?'Net estimate':'Total'} ₹{money(totals.total)}</h3></div>}</>}
- <label>Standard narration<select aria-label="Standard narration" value="" onChange={e=>patch({narration:e.target.value})}><option value="">Choose saved narration</option>{(books.narrations||'').split('\n').filter(Boolean).map((n,i)=><option key={i}>{n}</option>)}</select></label><label>Narration<textarea value={d.narration||''} onChange={e=>patch({narration:e.target.value})}/></label>{quote&&<label>Terms<textarea value={d.terms} onChange={e=>patch({terms:e.target.value})}/></label>}
- <div><button disabled={busy}>Save (Ctrl+S)</button><button type="button" onClick={()=>{if(!dirty||window.confirm('You have unsaved changes. Leave without saving?'))cancel()}}>Cancel (Esc)</button></div></form>
+ {quote&&<label>Terms<textarea value={d.terms} onChange={e=>patch({terms:e.target.value})}/></label>}
+ <div><button ref={saveRef} disabled={busy}>Save (Ctrl+S)</button><button type="button" disabled={busy} onClick={saveAndPrint}>Print (Alt+P)</button><button type="button" onClick={()=>{if(!dirty||window.confirm('You have unsaved changes. Leave without saving?'))cancel()}}>Cancel (Esc)</button></div></form>
 }
