@@ -5,7 +5,23 @@ export default function Picker({label,rows,value,onChange,placeholder,emptyLabel
  const listRef=useRef(null),blurTimer=useRef(null)
  const selected=value?rows.find(r=>r.id===value):null,text=query??(selected?name(selected):'')
  const allRows=emptyLabel?[{id:'',name:emptyLabel},...rows]:rows
- const matches=allRows.filter(r=>name(r).toLowerCase().includes((query||'').toLowerCase())).slice(0,100)
+ const q=(query||'').trim().toLowerCase()
+ const matches=allRows
+  .filter(r=>name(r).toLowerCase().includes(q))
+  .sort((a,b)=>{
+   if(!q)return 0
+   const rank=r=>{
+    const rn=(r.name||'').toLowerCase(),fn=name(r).toLowerCase()
+    if(rn.startsWith(q))return 0
+    if(fn.startsWith(q))return 1
+    const clean=rn.replace(/^[^a-z0-9]+/,'')
+    if(clean.startsWith(q))return 2
+    if(rn.split(/\s+/).some(w=>w.startsWith(q)))return 3
+    return 4
+   }
+   return rank(a)-rank(b)
+  })
+  .slice(0,100)
  const trimmed=(query||'').trim()
  const canCreate=Boolean(onCreate&&trimmed&&!allRows.some(r=>(r.name||'').toLowerCase()===trimmed.toLowerCase()))
  const total=matches.length+(canCreate?1:0)
