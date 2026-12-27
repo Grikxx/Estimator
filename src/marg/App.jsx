@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react'
 import {keyboard,keymap} from './keymap'
 import {menus,homeButtons,aliases,access,utilityNames} from './menus'
 import {mirrorBooks,readBooks,writeBooks} from './store'
-import {loadPortalConfig,pushPortalBooks,saveLocalAutoBackup,subscribePortalEvents} from './lanClient'
+import {acquirePortalLock,loadPortalConfig,pushPortalBooks,releasePortalLock,saveLocalAutoBackup,subscribePortalEvents} from './lanClient'
 import {Login,CompanySelect} from './Session'
 import Masters from './Masters'
 import Documents from './Documents'
@@ -23,9 +23,24 @@ export default function App(){
  const [locked,setLocked]=useState(Boolean(initialCfg.requireLogin||initialCfg.mode==='host'||initialCfg.mode==='client'))
  const [canCancelLogin,setCanCancelLogin]=useState(false)
  const [portal,setPortal]=useState({mode:'local',url:'',token:'',deviceName:initialCfg.deviceName||'',portalName:'',status:'offline',clients:[],addresses:[]})
- const [pendingSync,setPendingSync]=useState(null),[syncNotice,setSyncNotice]=useState(''),[calcOpen,setCalcOpen]=useState(false)
+ const [docLocks,setDocLocks]=useState([])
+ const [syncNotice,setSyncNotice]=useState(''),[calcOpen,setCalcOpen]=useState(false)
+ const [hostRunningLocal,setHostRunningLocal]=useState(false)
  const booksRef=useRef(books)
+ const [clientId]=useState(()=>crypto.randomUUID())
  useEffect(()=>{booksRef.current=books},[books])
+
+ const lockApi=(portal.mode!=='local'&&portal.url)?{
+  acquire:(docId,docNumber)=>acquirePortalLock(portal.url,portal.token,{docId,docNumber,deviceName:portal.deviceName,clientId}),
+  release:docId=>releasePortalLock(portal.url,portal.token,{docId,deviceName:portal.deviceName,clientId})
+ }:null
+
+ useEffect(()=>{
+  if(!window.desktop?.lan?.hostStatus)return
+  window.desktop.lan.hostStatus().then(s=>{
+   if(s?.running)setHostRunningLocal(true)
+  }).catch(()=>{})
+ },[])
 
  const company=books?.companies.find(x=>x.id===books.settings.companyId)?.name||'',fy=books?.settings.fy||''
  const pendingCarry=books?hasPendingCarryForward(books,books.settings.companyId,fy):null
@@ -34,17 +49,17 @@ export default function App(){
  async function save(next){
   if(portal.mode!=='local'&&portal.url){
    try{
-    const res=await pushPortalBooks(portal.url,portal.token,next,portal.deviceName)
+    const res=await pushPortalBooks(portal.url,portal.token,next,portal.deviceName,clientId)
     await mirrorBooks(res.books)
     await saveLocalAutoBackup(res.books)
     setBooks(res.books)
-    setPendingSync(null)
     return res.books
    }catch(err){
     if(err.status===409&&err.data?.books){
      await mirrorBooks(err.data.books)
      await saveLocalAutoBackup(err.data.books)
-     setPendingSync({books:err.data.books,by:err.data.books?.lastSync?.by||'another PC',device:err.data.books?.lastSync?.device||'LAN'})
+     setBooks(err.data.books)
+     setSyncNotice(`Auto-synced latest data (Rev ${err.data.books.revision||0}) — please press Save again`)
     }
     throw err
    }
@@ -64,26 +79,22 @@ export default function App(){
 
  useEffect(()=>{
   if(locked||portal.mode==='local'||!portal.url)return
-  const unsubscribe=subscribePortalEvents(portal.url,portal.token,portal.deviceName,{
+  const unsubscribe=subscribePortalEvents(portal.url,portal.token,portal.deviceName,clientId,{
    onStatus:status=>setPortal(p=>({...p,status})),
    onClients:clients=>setPortal(p=>({...p,clients})),
+   onLocks:locks=>setDocLocks(Array.isArray(locks)?locks:[]),
    onUpdate:async payload=>{
     const incoming=payload?.books
     if(!incoming)return
     if((incoming.revision||0)<=(booksRef.current?.revision||0))return
     await mirrorBooks(incoming)
     await saveLocalAutoBackup(incoming)
-    const dirty=Boolean(document.querySelector('form[data-dirty="true"]'))
-    if(dirty){
-     setPendingSync({books:incoming,by:payload.by||'Staff',device:payload.device||'LAN'})
-    }else{
-     setBooks(incoming)
-     setSyncNotice(`Synced from ${payload.device||'LAN'} (${payload.by||'Staff'})`)
-    }
+    setBooks(incoming)
+    setSyncNotice(`Auto-synced from ${payload.device||'LAN'} (${payload.by||'Staff'})`)
    }
   })
   return unsubscribe
- },[locked,portal.mode,portal.url,portal.token,portal.deviceName])
+ },[locked,portal.mode,portal.url,portal.token,portal.deviceName,clientId])
 
  useEffect(()=>{
   if(!syncNotice)return
@@ -146,7 +157,8 @@ export default function App(){
    clients:info.clients||[],
    addresses:info.addresses||[]
   })
-  setPendingSync(null)
+  setDocLocks(Array.isArray(info.locks)?info.locks:[])
+  setHostRunningLocal(info.mode==='host')
   setSyncNotice(`Logged in to ${info.portalName} (Rev ${info.books?.revision||0})`)
   setLocked(false)
   setCanCancelLogin(false)
@@ -162,6 +174,8 @@ export default function App(){
  }
 
  async function handleStopHost(){
+  setHostRunningLocal(false)
+  setDocLocks([])
   setPortal({mode:'local',url:'',token:'',deviceName:'',portalName:'',status:'offline',clients:[],addresses:[]})
  }
 
@@ -175,7 +189,7 @@ export default function App(){
  }
 
  const lanLabel=portal.mode==='local'
-  ?'Local'
+  ?(hostRunningLocal?'LAN Host: Auto-Active':'Local')
   :`LAN: ${portal.status==='live'?(portal.mode==='host'?`Live Host (${portal.clients.length})`:'Live'):portal.status}`
 
  return <div className="shell">
@@ -191,10 +205,6 @@ export default function App(){
    <button onClick={()=>setMenu(menu===name?'':name)} aria-expanded={menu===name}>{name.slice(0,name.toLowerCase().indexOf(access[name]))}<u>{name[name.toLowerCase().indexOf(access[name])]}</u>{name.slice(name.toLowerCase().indexOf(access[name])+1)}</button>
    {menu===name&&<div role="menu" className="dropdown">{entries.map(item=><button role="menuitem" key={item} onClick={()=>open(item)}>{item}<small>{Object.keys(keymap).find(k=>keymap[k]===item)||''}</small></button>)}</div>}</div>)}</nav>
   <main>
-   {pendingSync&&<div className="sync-banner" role="alert">
-    <span>New update from <b>{pendingSync.by}</b> ({pendingSync.device}) — Rev {pendingSync.books.revision}.</span>
-    <button type="button" onClick={()=>{setBooks(pendingSync.books);setPendingSync(null);setSyncNotice('Applied latest LAN update')}}>Apply Update</button>
-   </div>}
    {pendingCarry&&<div className="sync-banner" role="alert">
     <span>Changes detected in <b>FY {pendingCarry.fromFy}</b> since last carry forward. Carry forward updated data to <b>FY {pendingCarry.toFy}</b>?</span>
     <div><button type="button" onClick={async()=>{await save(carryForwardFy(books,pendingCarry.fromFy,pendingCarry.toFy,{switchTo:false}));setSyncNotice(`Carried forward ${pendingCarry.fromFy} → ${pendingCarry.toFy}`)}}>Carry Forward Now</button> <button type="button" onClick={()=>open('Financial Years')}>Review</button></div>
@@ -211,7 +221,7 @@ export default function App(){
    utilityNames.includes(screen)?<Utilities key={screen} screen={screen} books={books} save={save}/>:
    ['GSTR-1','GSTR-3B','e-Way Data Sheet'].includes(screen)?<Gst key={`${screen}:${fy}`} screen={screen} books={books} save={save}/>:
    reportNames.includes(screen)?<Reports key={`${screen}:${fy}`} screen={screen} books={books}/>:
-   [...tradeTypes,...cashTypes,'Modify Bill','Quotations/Estimates'].includes(screen)?<Documents key={`${screen}:${fy}`} screen={screen} books={books} save={save}/>:
+   [...tradeTypes,...cashTypes,'Modify Bill','Quotations/Estimates'].includes(screen)?<Documents key={`${screen}:${fy}`} screen={screen} books={books} save={save} locks={docLocks} portalClientId={clientId} lockApi={lockApi}/>:
    masterTypes[screen]?<Masters key={screen} screen={screen} books={books} save={save}/>:
    screen==='Exit'?<section><p>Are you sure you want to exit Estimator?</p><button onClick={()=>window.close()}>Exit</button><button onClick={back}>Cancel</button></section>:
    <section><p>Not available</p><button onClick={back} autoFocus>Back (Esc)</button></section>}

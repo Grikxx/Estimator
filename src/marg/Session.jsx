@@ -33,9 +33,25 @@ export function Login({books,save,portal,onPortalLogin,onLocalLogin,onStopHost,b
   if(!deviceName){
    window.desktop.lan.deviceInfo().then(d=>{if(d?.hostname)setDeviceName(d.hostname)}).catch(()=>{})
   }
-  window.desktop.lan.hostStatus().then(s=>{if(s?.running)setHostInfo(s)}).catch(()=>{})
+  window.desktop.lan.hostStatus().then(s=>{
+   if(s?.running){
+    setHostInfo(s)
+    setStatus(prev=>prev||`LAN Server running automatically on port ${s.port}.`)
+   }
+  }).catch(()=>{})
   window.desktop.lan.backupInfo().then(setBackupInfo).catch(()=>{})
  },[hasDesktopLan,deviceName])
+
+ useEffect(()=>{
+  if(mode!=='client'||!serverUrl.trim())return
+  let cancelled=false
+  probeServer(serverUrl).then(info=>{
+   if(cancelled)return
+   setProbeInfo(info)
+   setStatus(`Connected to "${info.portalName}" on ${info.hostName} (Rev ${info.revision})`)
+  }).catch(()=>{/* leave silent until user edits or clicks Test */})
+  return()=>{cancelled=true}
+ },[mode,serverUrl])
 
  const needsAdminSetup=mode==='client'
   ?(probeInfo&&!probeInfo.hasUsers)

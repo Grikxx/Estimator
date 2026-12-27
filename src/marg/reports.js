@@ -1,14 +1,63 @@
 import {replay} from './engine.js'
 import {money,fixed,multiply} from './money.js'
-export const reportNames=['Cash & Bank Book','All Ledgers','Debtors Ledgers','Creditors Ledgers','Sale Register','Purchase Register','Duties & Taxes','Outstandings','Stock Status','Stock & Sales Analysis','Re-Order','Daily Analysis','Trial Balance','Profit & Loss','Balance Sheet','Dispatch Summary','Bill Tagging','G.P. SALE']
+export const reportNames=['Cash & Bank Book','All Ledgers','Estimate Ledger','Debtors Ledgers','Creditors Ledgers','Sale Register','Purchase Register','Duties & Taxes','Outstandings','Stock Status','Stock & Sales Analysis','Re-Order','Daily Analysis','Trial Balance','Profit & Loss','Balance Sheet','Dispatch Summary','Bill Tagging','G.P. SALE']
 const system={cash:['Cash','Asset'],bank:['Bank','Asset'],inventory:['Inventory','Asset'],sales:['Sales','Income'],cogs:['Cost of goods sold','Expense'],rounding:['Round off','Expense'],'purchase-variance':['Purchase variance','Expense'],'opening-equity':['Opening balance equity','Equity'],'goods-dispatched':['Goods dispatched, unbilled','Asset'],'goods-received':['Goods received, unbilled','Liability']}
 for(const tax of ['cgst','sgst','igst']){system['input-'+tax]=['Input '+tax.toUpperCase(),'Asset'];system['output-'+tax]=['Output '+tax.toUpperCase(),'Liability']}
 export function accounts(books,companyId){return [...Object.entries(system).map(([id,[name,kind]])=>({id,name,kind})),...books.parties.filter(p=>p.companyId===companyId).map(p=>({...p,kind:p.kind==='Debtor'?'Asset':p.kind==='Creditor'?'Liability':p.kind==='Cash'||p.kind==='Bank'?'Asset':p.kind}))]}
 export function openingEntries(books,companyId){const entries=books.parties.filter(p=>p.companyId===companyId).map(p=>({account:p.id,debit:Math.max(p.openingPaise||0,0),credit:Math.max(-(p.openingPaise||0),0)}));const inventory=books.items.filter(p=>p.companyId===companyId).reduce((n,p)=>n+multiply(p.openingQtyMilli||0,p.costPaise||0,1000),0);entries.push({account:'inventory',debit:inventory,credit:0});const net=entries.reduce((n,e)=>n+e.debit-e.credit,0);entries.push({account:'opening-equity',debit:Math.max(-net,0),credit:Math.max(net,0)});return entries}
 export function balances(books,companyId,to){const result={};for(const e of [...openingEntries(books,companyId),...books.documents.filter(d=>d.companyId===companyId&&d.date<=to).flatMap(d=>d.entries||[])])result[e.account]=(result[e.account]||0)+e.debit-e.credit;return result}
 export function ageing(books,companyId,to){return books.parties.filter(p=>p.companyId===companyId&&['Debtor','Creditor'].includes(p.kind)).map(p=>{const sign=p.kind==='Debtor'?1:-1;let credits=0;const charges=[];const opening=(p.openingPaise||0)*sign;if(opening>0)charges.push({date:'1900-01-01',amount:opening});else credits-=opening;for(const d of books.documents.filter(d=>d.companyId===companyId&&d.date<=to).sort((a,b)=>a.date.localeCompare(b.date))){const value=(d.entries||[]).filter(e=>e.account===p.id).reduce((n,e)=>n+(e.debit-e.credit)*sign,0);if(value>0)charges.push({date:d.date,amount:value});else credits-=value}const buckets=[0,0,0,0];for(const c of charges){const used=Math.min(credits,c.amount);credits-=used;const due=c.amount-used,days=Math.floor((new Date(to+'T12:00:00Z')-new Date(c.date+'T12:00:00Z'))/86400000);buckets[days<=30?0:days<=60?1:days<=90?2:3]+=due}return [p.name,p.kind,...buckets.map(money),money(credits),money(buckets.reduce((a,b)=>a+b,0)-credits)]})}
-export function makeReport(books,name,from,to,account=''){
+export function estimateLedgerData(books,companyId,from,to,partyId='',includePayments=true){
+ const parties=books.parties.filter(p=>p.companyId===companyId&&(!partyId||p.id===partyId))
+ const cashTypes=new Set(['Receipt','Payment','Voucher Entry','Single Entry','Cheques/Cash','P.D. Cheques/Cash','Bill-Adjustments'])
+ const sorted=[...books.documents].filter(d=>d.companyId===companyId&&d.date<=to).sort((a,b)=>a.date.localeCompare(b.date)||(a.created||'').localeCompare(b.created||''))
+ const rows=[]
+ let totalSales=0,totalReturns=0,totalDebit=0,totalCredit=0,totalClosing=0
+ for(const p of parties){
+  let opening=p.openingPaise||0
+  const periodDocs=[]
+  for(const d of sorted){
+   const isQuote=d.type==='Quotations/Estimates'&&d.partyId===p.id
+   const isCash=includePayments&&cashTypes.has(d.type)&&(d.entries||[]).some(e=>e.account===p.id)
+   if(!isQuote&&!isCash)continue
+   if(d.date<from){
+    if(isQuote)opening+=(d.total||0)
+    else for(const e of d.entries||[])if(e.account===p.id)opening+=e.debit-e.credit
+   }else{
+    periodDocs.push({d,isQuote})
+   }
+  }
+  if(!partyId&&!opening&&!periodDocs.length)continue
+  let running=opening
+  rows.push([from,'Opening',p.name,'Opening Balance','','',money(running)])
+  for(const {d,isQuote} of periodDocs){
+   if(isQuote){
+    const amt=d.total||0
+    const debit=Math.max(amt,0),credit=Math.max(-amt,0)
+    const salePart=d.salesTotal??d.total??0,retPart=d.returnsTotal||0
+    if(salePart>0)totalSales+=salePart
+    if(retPart>0)totalReturns+=retPart
+    totalDebit+=debit;totalCredit+=credit
+    running+=amt
+    const note=retPart>0?(salePart>0?`Estimate (Sale ${money(salePart)} − Ret ${money(retPart)})`:'Estimate Return'):'Estimate'
+    rows.push([d.date,d.number,p.name,`${note}${d.convertedTo?' [Converted]':''}`,money(debit),money(credit),money(running)])
+   }else{
+    for(const e of d.entries||[]){
+     if(e.account!==p.id)continue
+     totalDebit+=e.debit;totalCredit+=e.credit
+     running+=e.debit-e.credit
+     rows.push([d.date,d.number,p.name,d.type,money(e.debit),money(e.credit),money(running)])
+    }
+   }
+  }
+  totalClosing+=running
+  rows.push([to,'Closing',p.name,'Closing Balance','','',money(running)])
+ }
+ return {columns:['Date','Reference','Party','Particulars','Debit ₹','Credit ₹','Balance (Dr+) ₹'],rows,summary:{totalSales,totalReturns,totalDebit,totalCredit,closing:totalClosing}}
+}
+export function makeReport(books,name,from,to,account='',options={}){
  const companyId=books.settings.companyId,docs=books.documents.filter(d=>d.companyId===companyId&&d.date>=from&&d.date<=to),acc=accounts(books,companyId)
+ if(name==='Estimate Ledger'){const res=estimateLedgerData(books,companyId,from,to,account,options.includePayments!==false);return {columns:res.columns,rows:res.rows,summary:res.summary}}
  if(name==='Outstandings')return {columns:['Party','Group','0–30 days','31–60 days','61–90 days','90+ days','Advance','Net outstanding'],rows:ageing(books,companyId,to)}
  if(['Stock Status','Stock & Sales Analysis','Re-Order'].includes(name)){
  const stock=replay({...books,documents:books.documents.filter(d=>d.date<=to)}).stock[companyId]

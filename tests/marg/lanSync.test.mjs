@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtemp,readdir,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
-import {createLanServer,getBackupInfo} from '../../electron/lanSync.mjs'
+import {createLanServer,getBackupInfo,loadHostConfig} from '../../electron/lanSync.mjs'
 
 test('LAN portal server: auth, real-time SSE broadcast, conflict detection, and auto-backup',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'marg-lan-test-'))
@@ -86,6 +86,93 @@ test('LAN portal server: auth, real-time SSE broadcast, conflict detection, and 
   assert.ok(bInfo.count>=2)
   const files=await readdir(bInfo.dir)
   assert.ok(files.includes('latest-backup.json'))
+
+  // Verify host config persisted for automatic startup on main PC
+  const hostCfg=await loadHostConfig(dir)
+  assert.equal(hostCfg.autoStart,true)
+  assert.equal(hostCfg.port,testPort)
+  assert.equal(hostCfg.portalName,'Test Office Portal')
+
+  // Document edit locking between Counter-1 and Counter-2
+  const acLocks=new AbortController()
+  const lockSse=await fetch(`${base}/api/events?token=${encodeURIComponent(login2.token)}&device=Counter-2&clientId=c2-sse`,{signal:acLocks.signal})
+  const lockReader=lockSse.body.getReader()
+  let lockBuf=''
+
+  // Seed a document first
+  const doc1={id:'doc-1',number:'EST/2026-2027/0001',type:'Quotations/Estimates',total:1000}
+  const doc2={id:'doc-2',number:'EST/2026-2027/0002',type:'Quotations/Estimates',total:2000}
+  const seedRes=await (await fetch(`${base}/api/books`,{
+   method:'POST',
+   headers:{'Content-Type':'application/json',Authorization:`Bearer ${loginRes.token}`},
+   body:JSON.stringify({state:{...pushRes.books,documents:[doc1,doc2]},deviceName:'Counter-1',clientId:'c1'})
+  })).json()
+  assert.equal(seedRes.ok,true)
+
+  // Counter-1 acquires lock on doc-1
+  const acq1=await fetch(`${base}/api/locks/acquire`,{
+   method:'POST',
+   headers:{'Content-Type':'application/json',Authorization:`Bearer ${loginRes.token}`},
+   body:JSON.stringify({docId:'doc-1',docNumber:'EST/2026-2027/0001',deviceName:'Counter-1',clientId:'c1'})
+  })
+  assert.equal(acq1.status,200)
+
+  // Counter-2 receives locks-updated SSE event
+  while(!lockBuf.includes('event: locks-updated')){
+   const {value,done}=await lockReader.read()
+   if(done)break
+   lockBuf+=decoder.decode(value,{stream:true})
+  }
+  assert.ok(lockBuf.includes('EST/2026-2027/0001'))
+
+  // Counter-2 blocked from acquiring lock on doc-1 (423 Locked)
+  const acq2=await fetch(`${base}/api/locks/acquire`,{
+   method:'POST',
+   headers:{'Content-Type':'application/json',Authorization:`Bearer ${login2.token}`},
+   body:JSON.stringify({docId:'doc-1',docNumber:'EST/2026-2027/0001',deviceName:'Counter-2',clientId:'c2-sse'})
+  })
+  assert.equal(acq2.status,423)
+
+  // Counter-2 blocked from overwriting doc-1 (423 Locked)
+  const badSave=await fetch(`${base}/api/books`,{
+   method:'POST',
+   headers:{'Content-Type':'application/json',Authorization:`Bearer ${login2.token}`},
+   body:JSON.stringify({state:{...seedRes.books,documents:[{...doc1,total:9999},doc2]},deviceName:'Counter-2',clientId:'c2-sse'})
+  })
+  assert.equal(badSave.status,423)
+
+  // Counter-2 CAN still edit unlocked doc-2
+  const okSave=await fetch(`${base}/api/books`,{
+   method:'POST',
+   headers:{'Content-Type':'application/json',Authorization:`Bearer ${login2.token}`},
+   body:JSON.stringify({state:{...seedRes.books,documents:[doc1,{...doc2,total:2500}]},deviceName:'Counter-2',clientId:'c2-sse'})
+  })
+  assert.equal(okSave.status,200)
+
+  // Counter-1 releases lock -> Counter-2 can now acquire it
+  const rel1=await fetch(`${base}/api/locks/release`,{
+   method:'POST',
+   headers:{'Content-Type':'application/json',Authorization:`Bearer ${loginRes.token}`},
+   body:JSON.stringify({docId:'doc-1',deviceName:'Counter-1',clientId:'c1'})
+  })
+  assert.equal(rel1.status,200)
+  const acq2b=await fetch(`${base}/api/locks/acquire`,{
+   method:'POST',
+   headers:{'Content-Type':'application/json',Authorization:`Bearer ${login2.token}`},
+   body:JSON.stringify({docId:'doc-1',docNumber:'EST/2026-2027/0001',deviceName:'Counter-2',clientId:'c2-sse'})
+  })
+  assert.equal(acq2b.status,200)
+
+  // SSE disconnect auto-releases Counter-2's lock
+  acLocks.abort()
+  await new Promise(r=>setTimeout(r,80))
+  const locksAfterDrop=await (await fetch(`${base}/api/locks`,{headers:{Authorization:`Bearer ${loginRes.token}`}})).json()
+  assert.equal(locksAfterDrop.locks.length,0)
+
+  // Stopping with disableAutoStart persists autoStart: false
+  await srv.stop({disableAutoStart:true})
+  const hostCfgAfter=await loadHostConfig(dir)
+  assert.equal(hostCfgAfter.autoStart,false)
  }finally{
   await srv.stop()
   await rm(dir,{recursive:true,force:true})

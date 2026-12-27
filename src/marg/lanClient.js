@@ -68,26 +68,59 @@ export async function fetchPortalBooks(url,token){
  return parseResponse(res)
 }
 
-export async function pushPortalBooks(url,token,state,deviceName){
+export async function pushPortalBooks(url,token,state,deviceName,clientId=''){
  const base=normalizeServerUrl(url)
  const headers={'Content-Type':'application/json'}
  if(token)headers.Authorization=`Bearer ${token}`
  const res=await fetch(`${base}/api/books`,{
   method:'POST',
   headers,
-  body:JSON.stringify({state,deviceName})
+  body:JSON.stringify({state,deviceName,clientId})
  })
  return parseResponse(res)
 }
 
-export function subscribePortalEvents(url,token,deviceName,{onUpdate,onClients,onStatus}){
+export async function acquirePortalLock(url,token,{docId,docNumber='',deviceName='',clientId=''}){
+ const base=normalizeServerUrl(url)
+ const headers={'Content-Type':'application/json'}
+ if(token)headers.Authorization=`Bearer ${token}`
+ const res=await fetch(`${base}/api/locks/acquire`,{
+  method:'POST',
+  headers,
+  body:JSON.stringify({docId,docNumber,deviceName,clientId})
+ })
+ return parseResponse(res)
+}
+
+export async function releasePortalLock(url,token,{docId,deviceName='',clientId=''}){
+ const base=normalizeServerUrl(url)
+ const headers={'Content-Type':'application/json'}
+ if(token)headers.Authorization=`Bearer ${token}`
+ const res=await fetch(`${base}/api/locks/release`,{
+  method:'POST',
+  headers,
+  body:JSON.stringify({docId,deviceName,clientId})
+ })
+ return parseResponse(res)
+}
+
+export function subscribePortalEvents(url,token,deviceName,clientId,{onUpdate,onClients,onLocks,onStatus}){
  const base=normalizeServerUrl(url)
  const params=new URLSearchParams()
  if(token)params.set('token',token)
  if(deviceName)params.set('device',deviceName)
+ if(clientId)params.set('clientId',clientId)
  const es=new EventSource(`${base}/api/events?${params.toString()}`)
  onStatus?.('connecting')
- es.addEventListener('connected',()=>{onStatus?.('live')})
+ es.addEventListener('connected',e=>{
+  onStatus?.('live')
+  try{
+   const payload=JSON.parse(e.data)
+   if(Array.isArray(payload.locks))onLocks?.(payload.locks)
+  }catch{
+   // ignore malformed event
+  }
+ })
  es.addEventListener('books-updated',e=>{
   try{
    const payload=JSON.parse(e.data)
@@ -100,6 +133,14 @@ export function subscribePortalEvents(url,token,deviceName,{onUpdate,onClients,o
   try{
    const payload=JSON.parse(e.data)
    onClients?.(payload.clients||[])
+  }catch{
+   // ignore
+  }
+ })
+ es.addEventListener('locks-updated',e=>{
+  try{
+   const payload=JSON.parse(e.data)
+   onLocks?.(payload.locks||[])
   }catch{
    // ignore
   }

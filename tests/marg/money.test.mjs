@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {decimal,money,calculate,multiply,validDate} from '../../src/marg/money.js'
-import {saveDocument,convertQuote,quoteType,deleteDocument,replay} from '../../src/marg/engine.js'
+import {saveDocument,convertQuote,quoteType,deleteDocument,replay,nextDocumentNumber} from '../../src/marg/engine.js'
 import {initial} from '../../src/marg/store.js'
 test('paise parsing, Indian format and signed rounding',()=>{assert.equal(decimal('123456.09'),12345609);assert.equal(money(12345609),'1,23,456.09');assert.equal(multiply(-1,1,2),-1);assert.throws(()=>decimal('1.001'));assert.throws(()=>decimal('1e4'));assert.throws(()=>decimal('9999999999999999999'));assert.throws(()=>validDate('2026-02-30'))})
 test('discount, intrastate split, interstate and round off',()=>{const l=[{qty:'3',rate:'100.01',disc:'10',tax:'18'}];const a=calculate(l,false,false);assert.equal(a.net,27003);assert.equal(a.cgst+a.sgst,4861);assert.equal(a.total,31864);assert.equal(calculate(l,true).total,31900);assert.equal(calculate(l,true).igst,4861);assert.equal(calculate(l,true).rounding,36);assert.throws(()=>calculate([{qty:'-1',rate:'2'}]))})
@@ -58,4 +58,35 @@ test('financial year carry forward and prior-year edit detection',()=>{
  b=carryForwardFy(b,'2024-2025','2025-2026',{switchTo:false})
  assert.equal(hasPendingCarryForward(b,'company-1','2025-2026'),null)
  assert.equal(b.fyMeta['company-1']['2025-2026'].openingSnapshot.partyBalances.p1,30000)
+})
+
+test('auto-series nextDocumentNumber computes next number per type and FY',()=>{
+ let b=fixture()
+ assert.equal(nextDocumentNumber(b,quoteType,'2026-12-01'),'EST/2026-2027/0001')
+ assert.equal(nextDocumentNumber(b,'Sale Bill','2026-12-01'),'SB/2026-2027/0001')
+ b=saveDocument(b,{...bill,type:quoteType,date:'2026-12-01',validUntil:'2026-12-31',lines:[{...bill.lines[0],tax:'0'}]})
+ assert.equal(nextDocumentNumber(b,quoteType,'2026-12-02'),'EST/2026-2027/0002')
+ assert.equal(nextDocumentNumber(b,quoteType,'2025-12-02'),'EST/2025-2026/0001')
+ assert.equal(b.documents[0].cgst,0)
+ assert.equal(b.documents[0].sgst,0)
+ assert.equal(b.documents[0].igst,0)
+ assert.equal(b.documents[0].total,20000)
+})
+
+test('Estimate Ledger tracks estimates, returns, and optional receipts without posting accounting entries',()=>{
+ let b=fixture()
+ b.parties[0]={...b.parties[0],name:'Bala Ji Medical',kind:'Debtor',openingPaise:50000}
+ b=saveDocument(b,{type:quoteType,date:'2026-12-01',validUntil:'2026-12-31',partyId:'p',lines:[{itemId:'i',qty:'5',rate:'100',disc:'10',tax:'0'}],returnLines:[{itemId:'i',qty:'1',rate:'100',disc:'0',tax:'0'}]})
+ b=saveDocument(b,{type:quoteType,date:'2026-12-03',validUntil:'2026-12-31',partyId:'p',lines:[],returnLines:[{itemId:'i',qty:'2',rate:'100',disc:'0',tax:'0'}]})
+ b=saveDocument(b,{type:'Receipt',date:'2026-12-04',amount:'200',debit:'cash',credit:'p'})
+ // Accounting entries on estimates stay empty
+ assert.deepEqual(b.documents.filter(d=>d.type===quoteType).map(d=>d.entries),[[],[]])
+ // With payments included: 500 + (450 - 100) - 200 - 200 = 450.00
+ const withPay=makeReport(b,'Estimate Ledger','2026-04-01','2027-03-31','p',{includePayments:true})
+ assert.equal(withPay.summary.closing,45000)
+ assert.equal(withPay.rows.at(-1)[6],'450.00')
+ // Without payments: 500 + 350 - 200 = 650.00
+ const estOnly=makeReport(b,'Estimate Ledger','2026-04-01','2027-03-31','p',{includePayments:false})
+ assert.equal(estOnly.summary.closing,65000)
+ assert.equal(estOnly.rows.at(-1)[6],'650.00')
 })

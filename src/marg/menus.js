@@ -2,7 +2,7 @@ export const menus = {
  Masters:['Change Company','Companies','Financial Years','Parties','Items','Groups','Change User'],
  Transactions:['Sale Bill','Purchase Bill','Purchase Challan','Challan','Sale Return','Purchase Return','Counter Challan','Modify Bill','Bill-Adjustments','Quotations/Estimates'],
  Accounts:['Voucher Entry','Single Entry','Receipt','Payment','Cheques/Cash','P.D. Cheques/Cash'],
- Digital:['Backup/Restore','LAN Portal'], Books:['Cash & Bank Book','All Ledgers','Debtors Ledgers','Creditors Ledgers','Sale Register','Purchase Register','Duties & Taxes'],
+ Digital:['Backup/Restore','LAN Portal'], Books:['Cash & Bank Book','All Ledgers','Estimate Ledger','Debtors Ledgers','Creditors Ledgers','Sale Register','Purchase Register','Duties & Taxes'],
  'Final Reports':['Trial Balance','Profit & Loss','Balance Sheet'], Gst:['GSTR-1','GSTR-3B'], 'e-Way':['e-Way Data Sheet'],
  Stocks:['Stock Status','Stock & Sales Analysis','Re-Order'], 'Daily Reports':['Daily Analysis','Dispatch Summary'],
  Reports:['Outstandings','Bill Tagging','G.P. SALE'], 'Hot Keys':['Calculator','Calendar','Personal Directory','Note Pad','Printer Setup','Standard Narration','Flush Memory'],

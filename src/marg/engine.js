@@ -58,12 +58,20 @@ export function replay(books){
  }
  return {...books,documents:docs,stock}
 }
+export function nextDocumentNumber(books,type,date){
+ const companyId=books.settings.companyId
+ let fy=books.settings.fy
+ if(date&&/^\d{4}-\d{2}-\d{2}$/.test(date)){try{validDate(date);fy=financialYear(date)}catch{/* keep active fy */}}
+ const prefix=type===quoteType?'EST':type.split(' ').map(x=>x[0]).join('')
+ const max=Math.max(0,...books.documents.filter(d=>d.companyId===companyId&&d.type===type&&financialYear(d.date)===fy).map(d=>Number(d.number?.split('/').at(-1))||0))
+ return `${prefix}/${fy}/${String(1+max).padStart(4,'0')}`
+}
 export function saveDocument(books,draft){
  const companyId=books.settings.companyId,date=validDate(draft.date)
  if(financialYear(date)!==books.settings.fy)throw Error('Date is outside selected financial year')
  const previous=books.documents.find(d=>d.id===draft.id)
  if(previous?.convertedTo)throw Error('Converted quotation is locked')
- const number=previous?.number||`${draft.type===quoteType?'EST':draft.type.split(' ').map(x=>x[0]).join('')}/${books.settings.fy}/${String(1+Math.max(0,...books.documents.filter(d=>d.companyId===companyId&&d.type===draft.type&&financialYear(d.date)===books.settings.fy).map(d=>Number(d.number.split('/').at(-1))||0))).padStart(4,'0')}`
+ const number=previous?.number||nextDocumentNumber(books,draft.type,date)
  const d={...draft,partyState:books.parties.find(p=>p.id===draft.partyId)?.state,companyState:books.companies.find(c=>c.id===companyId)?.state,id:draft.id||crypto.randomUUID(),companyId,number,created:previous?.created||new Date().toISOString()}
  if(previous&&previous.partyId===d.partyId){d.partyState=previous.partyState||d.partyState;d.companyState=previous.companyState||d.companyState}
  if(d.type.endsWith('Return')){const source=books.documents.find(x=>x.id===d.sourceId);if(source){d.partyState=source.partyState||d.partyState;d.companyState=source.companyState||d.companyState}}

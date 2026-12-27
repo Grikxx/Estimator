@@ -8,6 +8,7 @@ import {promisify} from 'node:util'
 const pbkdf2=promisify(pbkdf2Cb)
 const MAX_BODY=25*1024*1024
 const MAX_BACKUPS=20
+const LOCK_TTL_MS=2*60*1000
 
 function today(){
  const d=new Date()
@@ -148,6 +149,21 @@ function sendJson(res,status,payload){
  res.end(JSON.stringify(payload))
 }
 
+export async function loadHostConfig(userDataDir){
+ try{
+  const raw=await readFile(path.join(userDataDir,'lan-portal','host-config.json'),'utf8')
+  return JSON.parse(raw)
+ }catch{
+  return null
+ }
+}
+
+export async function saveHostConfig(userDataDir,cfg){
+ const filePath=path.join(userDataDir,'lan-portal','host-config.json')
+ await atomicWriteJson(filePath,cfg)
+ return cfg
+}
+
 export function createLanServer(userDataDir){
  const dbPath=path.join(userDataDir,'lan-portal','portal-db.json')
  let server=null
@@ -156,6 +172,7 @@ export function createLanServer(userDataDir){
  let portalName='Office LAN Portal'
  const sessions=new Map()
  const clients=new Map()
+ const locks=new Map()
  let heartbeat=null
 
  async function loadOrInitDb(seedState){
@@ -196,6 +213,59 @@ export function createLanServer(userDataDir){
    ip:c.ip,
    connectedAt:c.connectedAt
   }))
+ }
+
+ function pruneExpiredLocks(){
+  const now=Date.now()
+  let changed=false
+  for(const [docId,lock] of locks.entries()){
+   if(!lock||lock.expiresAt<=now){
+    locks.delete(docId)
+    changed=true
+   }
+  }
+  return changed
+ }
+
+ function activeLocks(){
+  pruneExpiredLocks()
+  return Array.from(locks.values())
+ }
+
+ function isSameLockOwner(lock,session,clientId,device){
+  if(!lock)return false
+  if(clientId&&lock.clientId)return lock.clientId===clientId
+  if(session?.userId&&lock.userId)return lock.userId===session.userId&&lock.device===device
+  return lock.user===(session?.username||'Local')&&lock.device===device
+ }
+
+ function releaseClientLocks(clientId){
+  if(!clientId)return false
+  let changed=false
+  for(const [docId,lock] of locks.entries()){
+   if(lock.clientId===clientId){
+    locks.delete(docId)
+    changed=true
+   }
+  }
+  return changed
+ }
+
+ function findLockedConflict(existingDocs,incomingDocs,session,clientId,device){
+  pruneExpiredLocks()
+  if(!locks.size)return null
+  const prevById=new Map((existingDocs||[]).map(d=>[d.id,d]))
+  const nextById=new Map((incomingDocs||[]).map(d=>[d.id,d]))
+  for(const [docId,lock] of locks.entries()){
+   if(isSameLockOwner(lock,session,clientId,device))continue
+   const prev=prevById.get(docId)
+   const next=nextById.get(docId)
+   if(!prev&&!next)continue
+   if(!prev||!next||JSON.stringify(prev)!==JSON.stringify(next)){
+    return lock
+   }
+  }
+  return null
  }
 
  async function handleRequest(req,res){
@@ -260,7 +330,8 @@ export function createLanServer(userDataDir){
      portalName,
      user:{id:matched.id,name:matched.name,role:matched.role||'admin'},
      books:db,
-     clients:connectedList()
+     clients:connectedList(),
+     locks:activeLocks()
     })
    }
 
@@ -270,13 +341,79 @@ export function createLanServer(userDataDir){
    }
 
    if(req.method==='GET'&&pathname==='/api/books'){
-    return sendJson(res,200,{ok:true,books:db,portalName,clients:connectedList()})
+    return sendJson(res,200,{ok:true,books:db,portalName,clients:connectedList(),locks:activeLocks()})
+   }
+
+   if(req.method==='GET'&&pathname==='/api/locks'){
+    return sendJson(res,200,{ok:true,locks:activeLocks()})
+   }
+
+   if(req.method==='POST'&&pathname==='/api/locks/acquire'){
+    const body=await readJsonBody(req)
+    const docId=String(body?.docId||'').trim()
+    if(!docId)return sendJson(res,400,{error:'Document ID is required'})
+    const docNumber=String(body?.docNumber||'').trim()
+    const clientId=String(body?.clientId||'').trim()
+    const device=String(body?.deviceName||session?.deviceName||'Workstation').trim()||'Workstation'
+    const user=session?.username||String(body?.user||'Local')
+    const userId=session?.userId||''
+    pruneExpiredLocks()
+    const existing=locks.get(docId)
+    if(existing&&!isSameLockOwner(existing,session,clientId,device)){
+     return sendJson(res,423,{
+      error:`This bill is currently being updated by ${existing.user} (${existing.device}).`,
+      lock:existing,
+      locks:activeLocks()
+     })
+    }
+    const now=Date.now()
+    const lock={
+     docId,
+     docNumber:docNumber||existing?.docNumber||'',
+     user,
+     userId,
+     device,
+     clientId,
+     lockedAt:existing?.lockedAt||new Date(now).toISOString(),
+     expiresAt:now+LOCK_TTL_MS
+    }
+    locks.set(docId,lock)
+    const all=activeLocks()
+    broadcast('locks-updated',{locks:all})
+    return sendJson(res,200,{ok:true,lock,locks:all})
+   }
+
+   if(req.method==='POST'&&pathname==='/api/locks/release'){
+    const body=await readJsonBody(req)
+    const docId=String(body?.docId||'').trim()
+    const clientId=String(body?.clientId||'').trim()
+    const device=String(body?.deviceName||session?.deviceName||'Workstation').trim()||'Workstation'
+    pruneExpiredLocks()
+    const existing=locks.get(docId)
+    if(existing&&isSameLockOwner(existing,session,clientId,device)){
+     locks.delete(docId)
+     const all=activeLocks()
+     broadcast('locks-updated',{locks:all})
+     return sendJson(res,200,{ok:true,locks:all})
+    }
+    return sendJson(res,200,{ok:true,locks:activeLocks()})
    }
 
    if(req.method==='POST'&&pathname==='/api/books'){
     const body=await readJsonBody(req)
     const incoming=body?.state
     if(!incoming||incoming.version!==1)return sendJson(res,400,{error:'Invalid books payload'})
+    const clientId=String(body?.clientId||'').trim()
+    const actor=session?.username||body?.user||'Local'
+    const device=String(body?.deviceName||session?.deviceName||'Workstation')
+    const lockConflict=findLockedConflict(db.documents,incoming.documents,session,clientId,device)
+    if(lockConflict){
+     return sendJson(res,423,{
+      error:`Bill ${lockConflict.docNumber||lockConflict.docId} is currently being updated by ${lockConflict.user} (${lockConflict.device}).`,
+      lock:lockConflict,
+      locks:activeLocks()
+     })
+    }
     const expectedRev=db.revision||0
     const gotRev=incoming.revision||0
     if(expectedRev!==gotRev){
@@ -285,8 +422,6 @@ export function createLanServer(userDataDir){
       books:db
      })
     }
-    const actor=session?.username||body?.user||'Local'
-    const device=String(body?.deviceName||session?.deviceName||'Workstation')
     const at=new Date().toISOString()
     const next={
      ...incoming,
@@ -301,7 +436,7 @@ export function createLanServer(userDataDir){
    }
 
    if(req.method==='GET'&&pathname==='/api/events'){
-    const clientId=randomUUID()
+    const clientId=urlObj.searchParams.get('clientId')||randomUUID()
     const device=urlObj.searchParams.get('device')||session?.deviceName||'Workstation'
     const user=session?.username||'Guest'
     const ip=req.socket?.remoteAddress||''
@@ -311,12 +446,15 @@ export function createLanServer(userDataDir){
      Connection:'keep-alive',
      'Access-Control-Allow-Origin':'*'
     })
-    res.write(`event: connected\ndata: ${JSON.stringify({clientId,revision:db?.revision||0,portalName})}\n\n`)
+    res.write(`event: connected\ndata: ${JSON.stringify({clientId,revision:db?.revision||0,portalName,locks:activeLocks()})}\n\n`)
     clients.set(clientId,{id:clientId,res,user,device,ip,connectedAt:new Date().toISOString()})
     broadcast('clients-updated',{clients:connectedList()})
     req.on('close',()=>{
      clients.delete(clientId)
      broadcast('clients-updated',{clients:connectedList()})
+     if(releaseClientLocks(clientId)){
+      broadcast('locks-updated',{locks:activeLocks()})
+     }
     })
     return
    }
@@ -327,8 +465,8 @@ export function createLanServer(userDataDir){
   }
  }
 
- async function start({port=47821,name='Office LAN Portal',seedState=null}={}){
-  if(server)await stop()
+ async function start({port=47821,name='Office LAN Portal',seedState=null,persist=true}={}){
+  if(server)await stop({disableAutoStart:false})
   activePort=Number(port)||47821
   portalName=String(name||'Office LAN Portal').trim()||'Office LAN Portal'
   await loadOrInitDb(seedState)
@@ -341,7 +479,13 @@ export function createLanServer(userDataDir){
     resolve()
    })
   })
+  if(persist){
+   await saveHostConfig(userDataDir,{autoStart:true,port:activePort,portalName})
+  }
   heartbeat=setInterval(()=>{
+   if(pruneExpiredLocks()){
+    broadcast('locks-updated',{locks:activeLocks()})
+   }
    for(const [id,client] of clients.entries()){
     try{client.res.write(': ping\n\n')}catch{clients.delete(id)}
    }
@@ -349,7 +493,7 @@ export function createLanServer(userDataDir){
   return status()
  }
 
- async function stop(){
+ async function stop({disableAutoStart=false}={}){
   if(heartbeat){clearInterval(heartbeat);heartbeat=null}
   for(const client of clients.values()){
    try{client.res.end()}catch{
@@ -358,10 +502,14 @@ export function createLanServer(userDataDir){
   }
   clients.clear()
   sessions.clear()
+  locks.clear()
   if(server){
    const s=server
    server=null
    await new Promise(resolve=>s.close(()=>resolve()))
+  }
+  if(disableAutoStart){
+   await saveHostConfig(userDataDir,{autoStart:false,port:activePort,portalName})
   }
   return status()
  }
@@ -374,6 +522,7 @@ export function createLanServer(userDataDir){
    addresses:server?getLanAddresses(activePort):[],
    localUrl:server?`http://127.0.0.1:${activePort}`:'',
    clients:connectedList(),
+   locks:activeLocks(),
    revision:db?.revision||0,
    hasUsers:(db?.users?.length||0)>0
   }
