@@ -3,7 +3,7 @@ import {writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {createLanServer,getBackupInfo,loadHostConfig,saveAutoBackup} from './lanSync.mjs'
+import {createLanServer,getBackupInfo,loadHostConfig,portalDbExists,saveAutoBackup} from './lanSync.mjs'
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')
 app.setName('Estimator')
@@ -16,9 +16,9 @@ if(!app.requestSingleInstanceLock())app.quit()
 else app.whenReady().then(()=>{
  const userDataDir=app.getPath('userData')
  lanServer=createLanServer(userDataDir)
- loadHostConfig(userDataDir).then(cfg=>{
-  if(cfg?.autoStart){
-   return lanServer.start({port:cfg.port||47821,name:cfg.portalName||'Office LAN Portal',persist:false})
+ Promise.all([loadHostConfig(userDataDir),portalDbExists(userDataDir)]).then(([cfg,exists])=>{
+  if(cfg?.autoStart!==false&&exists){
+   return lanServer.start({port:cfg?.port||47821,name:cfg?.portalName||'Office LAN Portal',persist:false})
   }
   return null
  }).catch(()=>{})
@@ -41,6 +41,7 @@ else app.whenReady().then(()=>{
  ipcMain.handle('lan:host-stop',event=>{assertSender(event);return lanServer.stop({disableAutoStart:true})})
  ipcMain.handle('lan:host-status',event=>{assertSender(event);return lanServer.status()})
  ipcMain.handle('lan:host-config',event=>{assertSender(event);return loadHostConfig(userDataDir)})
+ ipcMain.handle('lan:kick-user',(event,userId)=>{assertSender(event);return {ok:true,kicked:lanServer.kickUser(String(userId||'')),status:lanServer.status()}})
  ipcMain.handle('lan:save-auto-backup',(event,books)=>{assertSender(event);return saveAutoBackup(userDataDir,books)})
  ipcMain.handle('lan:backup-info',event=>{assertSender(event);return getBackupInfo(userDataDir)})
  ipcMain.handle('lan:open-backups',async event=>{assertSender(event);const info=await getBackupInfo(userDataDir);return shell.openPath(info.dir)})

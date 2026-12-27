@@ -9,6 +9,31 @@ const pbkdf2=promisify(pbkdf2Cb)
 const MAX_BODY=25*1024*1024
 const MAX_BACKUPS=20
 const LOCK_TTL_MS=2*60*1000
+const SESSION_HANDSHAKE_MS=15*1000
+
+function isLoopbackAddress(addr){
+ const s=String(addr||'').trim()
+ return s==='127.0.0.1'||s==='::1'||s==='::ffff:127.0.0.1'
+}
+
+function isEmptyDb(data){
+ if(!data||typeof data!=='object')return true
+ return !(data.revision||0)&&!(data.users?.length)&&!(data.documents?.length)&&!(data.parties?.length)&&!(data.items?.length)
+}
+
+function hasRealData(data){
+ if(!data||data.version!==1)return false
+ return (data.users?.length||0)>0||(data.documents?.length||0)>0||(data.parties?.length||0)>0||(data.items?.length||0)>0
+}
+
+export async function portalDbExists(userDataDir){
+ try{
+  await stat(path.join(userDataDir,'lan-portal','portal-db.json'))
+  return true
+ }catch{
+  return false
+ }
+}
 
 function today(){
  const d=new Date()
@@ -178,7 +203,13 @@ export function createLanServer(userDataDir){
  async function loadOrInitDb(seedState){
   try{
    const raw=await readFile(dbPath,'utf8')
-   db=JSON.parse(raw)
+   const parsed=JSON.parse(raw)
+   if(isEmptyDb(parsed)&&hasRealData(seedState)){
+    db={...seedState}
+    await atomicWriteJson(dbPath,db)
+   }else{
+    db=parsed
+   }
   }catch{
    db=seedState&&seedState.version===1?{...seedState}:defaultBooks()
    await atomicWriteJson(dbPath,db)
@@ -197,12 +228,85 @@ export function createLanServer(userDataDir){
   }
  }
 
- function getSession(req,urlObj){
+ function getToken(req,urlObj,body){
   const auth=req.headers.authorization||''
   const bearer=auth.startsWith('Bearer ')?auth.slice(7).trim():''
-  const token=bearer||urlObj.searchParams.get('token')||''
+  return bearer||urlObj.searchParams.get('token')||String(body?.token||'').trim()||''
+ }
+
+ function getSession(req,urlObj,body){
+  const token=getToken(req,urlObj,body)
   if(!token)return null
   return sessions.get(token)||null
+ }
+
+ function isSessionOnline(s){
+  if(!s)return false
+  return Boolean(s.sseActive||(Date.now()-(s.lastSeenAt||0)<SESSION_HANDSHAKE_MS))
+ }
+
+ function sameSessionClient(s,clientId,deviceName){
+  if(!s)return false
+  if(clientId&&s.clientId)return s.clientId===clientId
+  return Boolean(deviceName&&s.deviceName===deviceName)
+ }
+
+ function findOtherActiveUserSession(userId,clientId,deviceName){
+  for(const s of sessions.values()){
+   if(s.userId!==userId)continue
+   if(!isSessionOnline(s))continue
+   if(sameSessionClient(s,clientId,deviceName))continue
+   return s
+  }
+  return null
+ }
+
+ function activeSessionsList(){
+  const out=[]
+  for(const s of sessions.values()){
+   if(!isSessionOnline(s))continue
+   out.push({
+    userId:s.userId,
+    user:s.username,
+    role:s.role,
+    device:s.deviceName,
+    ip:s.ip||'',
+    clientId:s.clientId||'',
+    connectedAt:s.connectedAt,
+    sseActive:Boolean(s.sseActive)
+   })
+  }
+  return out
+ }
+
+ function dropSessionByToken(token){
+  const s=sessions.get(token)
+  if(!s)return false
+  sessions.delete(token)
+  let locksChanged=false
+  if(s.clientId){
+   locksChanged=releaseClientLocks(s.clientId)
+   const client=clients.get(s.clientId)
+   if(client){
+    clients.delete(s.clientId)
+    try{client.res.end()}catch{/* ignore */}
+   }
+  }
+  broadcast('clients-updated',{clients:connectedList()})
+  if(locksChanged)broadcast('locks-updated',{locks:activeLocks()})
+  return true
+ }
+
+ function kickUserSessions(userId){
+  const tokens=[]
+  for(const [tok,s] of sessions.entries()){
+   if(s.userId===userId)tokens.push(tok)
+  }
+  let kicked=0
+  for(const tok of tokens){
+   if(dropSessionByToken(tok))kicked++
+  }
+  return kicked
  }
 
  function connectedList(){
@@ -300,10 +404,15 @@ export function createLanServer(userDataDir){
     const username=String(body.username||'').trim()
     const password=String(body.password||'')
     const deviceName=String(body.deviceName||'Workstation').trim()||'Workstation'
+    const clientId=String(body.clientId||'').trim()
+    const remoteIp=req.socket?.remoteAddress||''
     const users=db.users||[]
     let matched=null
 
     if(!users.length){
+     if(!isLoopbackAddress(remoteIp)){
+      return sendJson(res,403,{error:'Only users created on the Host PC can connect. Create users on the main computer first.'})
+     }
      if(!username||password.length<4){
       return sendJson(res,400,{error:'Create an admin account: username and password (min 4 chars) required.'})
      }
@@ -316,14 +425,40 @@ export function createLanServer(userDataDir){
      broadcast('books-updated',{books:db,by:username,device:deviceName,at:db.lastSync.at})
     }else{
      const found=users.find(u=>u.name.toLowerCase()===username.toLowerCase())
-     if(!found)return sendJson(res,401,{error:'Invalid username or password'})
+     if(!found)return sendJson(res,401,{error:'Only users created on the Host PC can connect. Invalid username or password.'})
      const hash=await hashPasswordNode(password,found.salt)
      if(!safeEqualHex(hash,found.hash))return sendJson(res,401,{error:'Invalid username or password'})
      matched=found
     }
 
+    const other=findOtherActiveUserSession(matched.id,clientId,deviceName)
+    if(other){
+     return sendJson(res,409,{
+      error:`User "${matched.name}" is already connected on ${other.deviceName}. Disconnect that PC before connecting here.`,
+      activeSession:{user:other.username,device:other.deviceName}
+     })
+    }
+
+    // Replace any previous session held by this same client/device
+    for(const [oldTok,oldSess] of sessions.entries()){
+     if(sameSessionClient(oldSess,clientId,deviceName)){
+      sessions.delete(oldTok)
+     }
+    }
+
     const token=randomBytes(24).toString('hex')
-    sessions.set(token,{userId:matched.id,username:matched.name,role:matched.role||'staff',deviceName})
+    sessions.set(token,{
+     token,
+     userId:matched.id,
+     username:matched.name,
+     role:matched.role||'staff',
+     deviceName,
+     clientId,
+     ip:remoteIp,
+     connectedAt:new Date().toISOString(),
+     lastSeenAt:Date.now(),
+     sseActive:false
+    })
     return sendJson(res,200,{
      ok:true,
      token,
@@ -335,9 +470,30 @@ export function createLanServer(userDataDir){
     })
    }
 
+   if(req.method==='POST'&&pathname==='/api/logout'){
+    const body=await readJsonBody(req).catch(()=>({}))
+    const token=getToken(req,urlObj,body)
+    if(token)dropSessionByToken(token)
+    return sendJson(res,200,{ok:true})
+   }
+
    const session=getSession(req,urlObj)
    if((db?.users?.length||0)>0&&!session){
     return sendJson(res,401,{error:'Authentication required. Please log in.'})
+   }
+
+   if(req.method==='GET'&&pathname==='/api/sessions'){
+    return sendJson(res,200,{ok:true,sessions:activeSessionsList()})
+   }
+
+   if(req.method==='POST'&&pathname==='/api/sessions/kick'){
+    if(!isLoopbackAddress(req.socket?.remoteAddress)&&session?.role!=='admin'){
+     return sendJson(res,403,{error:'Only admin on Host PC can disconnect users.'})
+    }
+    const body=await readJsonBody(req)
+    const userId=String(body?.userId||'').trim()
+    const kicked=userId?kickUserSessions(userId):0
+    return sendJson(res,200,{ok:true,kicked,sessions:activeSessionsList()})
    }
 
    if(req.method==='GET'&&pathname==='/api/books'){
@@ -440,6 +596,11 @@ export function createLanServer(userDataDir){
     const device=urlObj.searchParams.get('device')||session?.deviceName||'Workstation'
     const user=session?.username||'Guest'
     const ip=req.socket?.remoteAddress||''
+    if(session){
+     session.clientId=clientId
+     session.sseActive=true
+     session.lastSeenAt=Date.now()
+    }
     res.writeHead(200,{
      'Content-Type':'text/event-stream',
      'Cache-Control':'no-cache',
@@ -451,6 +612,10 @@ export function createLanServer(userDataDir){
     broadcast('clients-updated',{clients:connectedList()})
     req.on('close',()=>{
      clients.delete(clientId)
+     if(session&&session.clientId===clientId){
+      session.sseActive=false
+      session.lastSeenAt=0
+     }
      broadcast('clients-updated',{clients:connectedList()})
      if(releaseClientLocks(clientId)){
       broadcast('locks-updated',{locks:activeLocks()})
@@ -522,11 +687,12 @@ export function createLanServer(userDataDir){
    addresses:server?getLanAddresses(activePort):[],
    localUrl:server?`http://127.0.0.1:${activePort}`:'',
    clients:connectedList(),
+   sessions:activeSessionsList(),
    locks:activeLocks(),
    revision:db?.revision||0,
    hasUsers:(db?.users?.length||0)>0
   }
  }
 
- return {start,stop,status,getDbPath:()=>dbPath}
+ return {start,stop,status,kickUser:kickUserSessions,getDbPath:()=>dbPath}
 }

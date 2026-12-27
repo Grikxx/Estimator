@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react'
 import {keyboard,keymap} from './keymap'
 import {menus,homeButtons,aliases,access,utilityNames} from './menus'
 import {mirrorBooks,readBooks,writeBooks} from './store'
-import {acquirePortalLock,loadPortalConfig,pushPortalBooks,releasePortalLock,saveLocalAutoBackup,subscribePortalEvents} from './lanClient'
+import {acquirePortalLock,loadPortalConfig,logoutFromPortal,pushPortalBooks,releasePortalLock,saveLocalAutoBackup,subscribePortalEvents} from './lanClient'
 import {Login,CompanySelect} from './Session'
 import Masters from './Masters'
 import Documents from './Documents'
@@ -71,9 +71,23 @@ export default function App(){
  }
 
  useEffect(()=>{
-  readBooks().then(b=>{
+  readBooks().then(async b=>{
    setBooks(b)
    void saveLocalAutoBackup(b)
+   if(window.desktop?.lan){
+    const cfg=loadPortalConfig()
+    if(cfg.mode==='host'&&!cfg.explicitLocal){
+     try{
+      const status=await window.desktop.lan.hostStatus()
+      if(status?.running){
+       setHostRunningLocal(true)
+      }else{
+       const started=await window.desktop.lan.hostStart({port:Number(cfg.port)||47821,name:cfg.portalName||'Office LAN Portal',seedState:b})
+       if(started?.running)setHostRunningLocal(true)
+      }
+     }catch{/* ignore auto-start error on boot */}
+    }
+   }
   }).catch(e=>setError(e.message))
  },[])
 
@@ -106,7 +120,17 @@ export default function App(){
  function open(name){if(locked)return;name=aliases[name]||name;if(name==='Calculator'){setMenu('');setCalcOpen(v=>!v);return}if(!canLeave())return;setMenu('');setScreen(name);setRecent(r=>[name,...r.filter(x=>x!==name)].slice(0,8))}
  function back(){if(locked)return;if(calcOpen){setCalcOpen(false);return}if(menu){setMenu('');return}if(!canLeave())return;const e=new Event('marg-back',{cancelable:true});if(!window.dispatchEvent(e))return;if(menu)setMenu('');else setScreen('Home')}
 
- useEffect(()=>{const warn=e=>{e.preventDefault();e.returnValue=''};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn)},[])
+ useEffect(()=>{
+  const warn=e=>{e.preventDefault();e.returnValue=''}
+  const onUnload=()=>{
+   if(portal.url&&portal.token&&navigator.sendBeacon){
+    navigator.sendBeacon(`${portal.url}/api/logout?token=${encodeURIComponent(portal.token)}`)
+   }
+  }
+  window.addEventListener('beforeunload',warn)
+  window.addEventListener('unload',onUnload)
+  return()=>{window.removeEventListener('beforeunload',warn);window.removeEventListener('unload',onUnload)}
+ },[portal.url,portal.token])
  useEffect(()=>{
   if(locked){
    const onEsc=e=>{
@@ -143,6 +167,9 @@ export default function App(){
  useEffect(()=>{const t=setInterval(()=>setNow(new Date()),1000);return()=>clearInterval(t)},[])
 
  async function handlePortalLogin(info){
+  if(portal.url&&portal.token&&portal.token!==info.token){
+   void logoutFromPortal(portal.url,portal.token)
+  }
   await mirrorBooks(info.books)
   await saveLocalAutoBackup(info.books)
   setBooks(info.books)
@@ -166,7 +193,11 @@ export default function App(){
  }
 
  function handleLocalLogin(name){
+  if(portal.url&&portal.token){
+   void logoutFromPortal(portal.url,portal.token)
+  }
   setPortal({mode:'local',url:'',token:'',deviceName:'',portalName:'',status:'offline',clients:[],addresses:[]})
+  setDocLocks([])
   setUser(name)
   setLocked(false)
   setCanCancelLogin(false)
@@ -184,7 +215,7 @@ export default function App(){
  if(locked){
   return <div className="shell">
    <header><b>Estimator</b><span>Portal Login · {portal.mode==='local'?'Local':portal.portalName||'LAN'}</span></header>
-   <main><div className="title">Login & LAN Portal</div><Login books={books} save={save} portal={portal} onPortalLogin={handlePortalLogin} onLocalLogin={handleLocalLogin} onStopHost={handleStopHost} back={(canCancelLogin||(portal.mode==='local'&&!(books?.users?.length)))?()=>{setLocked(false);setCanCancelLogin(false)}:null} locked={!canCancelLogin}/></main>
+   <main><div className="title">Login & LAN Portal</div><Login books={books} save={save} portal={portal} clientId={clientId} onPortalLogin={handlePortalLogin} onLocalLogin={handleLocalLogin} onStopHost={handleStopHost} back={(canCancelLogin||(portal.mode==='local'&&!(books?.users?.length)))?()=>{setLocked(false);setCanCancelLogin(false)}:null} locked={!canCancelLogin}/></main>
   </div>
  }
 
@@ -217,7 +248,7 @@ export default function App(){
    {screen==='Home'?<div className="home"><section><h3>Most viewed reports</h3>{['Stock Status','Outstandings','Sale Register','Quotations/Estimates'].map(x=><p key={x}><button onClick={()=>open(x)}>{x}</button></p>)}<h3>Recently viewed reports</h3>{recent.map(x=><p key={x}><button onClick={()=>open(x)}>{x}</button></p>)}<article className="company"><h1>{company}</h1><p>{books.companies.find(c=>c.id===books.settings.companyId)?.address||'Address not configured'}</p><p>{now.toLocaleDateString('en-GB')} {now.toLocaleTimeString('en-IN')}</p><p>Financial year: {fy} (April – March)</p></article></section><aside role="menu" aria-label="Home actions">{homeButtons.map(x=><button key={x} onClick={()=>open(x)}>{x}</button>)}</aside></div>:
    screen==='Change Company'?<CompanySelect books={books} save={save} back={back}/>:
    screen==='Financial Years'?<FinancialYear books={books} save={save} back={back}/>:
-   (screen==='Change User'||screen==='LAN Portal')?<Login books={books} save={save} portal={portal} onPortalLogin={handlePortalLogin} onLocalLogin={name=>{setUser(name);back()}} onStopHost={handleStopHost} back={back}/>:
+   (screen==='Change User'||screen==='LAN Portal')?<Login books={books} save={save} portal={portal} clientId={clientId} onPortalLogin={handlePortalLogin} onLocalLogin={name=>{setUser(name);back()}} onStopHost={handleStopHost} back={back}/>:
    utilityNames.includes(screen)?<Utilities key={screen} screen={screen} books={books} save={save}/>:
    ['GSTR-1','GSTR-3B','e-Way Data Sheet'].includes(screen)?<Gst key={`${screen}:${fy}`} screen={screen} books={books} save={save}/>:
    reportNames.includes(screen)?<Reports key={`${screen}:${fy}`} screen={screen} books={books}/>:

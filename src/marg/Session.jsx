@@ -2,9 +2,11 @@ import React,{useEffect,useState} from 'react'
 import {createUserRecord,verifyUserPassword} from './store'
 import {loadPortalConfig,loginToPortal,normalizeServerUrl,probeServer,savePortalConfig} from './lanClient'
 
-export function Login({books,save,portal,onPortalLogin,onLocalLogin,onStopHost,back,locked}){
+export function Login({books,save,portal,clientId='',onPortalLogin,onLocalLogin,onStopHost,back,locked}){
  const initialCfg=loadPortalConfig()
- const [mode,setMode]=useState(portal?.mode||initialCfg.mode||'local')
+ const hasDesktopLan=Boolean(window.desktop?.lan)
+ const initialMode=(portal?.mode&&portal.mode!=='local')?portal.mode:(initialCfg.mode||(hasDesktopLan?'host':'local'))
+ const [mode,setMode]=useState(initialMode)
  const [serverUrl,setServerUrl]=useState(portal?.url||initialCfg.serverUrl||'')
  const [port,setPort]=useState(String(initialCfg.port||47821))
  const [portalName,setPortalName]=useState(initialCfg.portalName||'Office LAN Portal')
@@ -26,20 +28,23 @@ export function Login({books,save,portal,onPortalLogin,onLocalLogin,onStopHost,b
  const [newRole,setNewRole]=useState('staff')
  const [userMsg,setUserMsg]=useState('')
 
- const hasDesktopLan=Boolean(window.desktop?.lan)
-
  useEffect(()=>{
   if(!hasDesktopLan)return
   if(!deviceName){
    window.desktop.lan.deviceInfo().then(d=>{if(d?.hostname)setDeviceName(d.hostname)}).catch(()=>{})
   }
-  window.desktop.lan.hostStatus().then(s=>{
-   if(s?.running){
-    setHostInfo(s)
-    setStatus(prev=>prev||`LAN Server running automatically on port ${s.port}.`)
-   }
-  }).catch(()=>{})
+  const refresh=()=>{
+   window.desktop.lan.hostStatus().then(s=>{
+    if(s?.running){
+     setHostInfo(s)
+     setStatus(prev=>prev||`LAN Server running automatically on port ${s.port}.`)
+    }
+   }).catch(()=>{})
+  }
+  refresh()
+  const timer=setInterval(refresh,5000)
   window.desktop.lan.backupInfo().then(setBackupInfo).catch(()=>{})
+  return()=>clearInterval(timer)
  },[hasDesktopLan,deviceName])
 
  useEffect(()=>{
@@ -95,7 +100,7 @@ export function Login({books,save,portal,onPortalLogin,onLocalLogin,onStopHost,b
    setHostInfo(null)
    await onStopHost?.()
    setMode('local')
-   savePortalConfig({...loadPortalConfig(),mode:'local',requireLogin:false})
+   savePortalConfig({...loadPortalConfig(),mode:'local',explicitLocal:true,requireLogin:false})
    setStatus('LAN server stopped. Switched to Standalone mode.')
   }catch(e){
    setError(e.message)
@@ -113,7 +118,7 @@ export function Login({books,save,portal,onPortalLogin,onLocalLogin,onStopHost,b
   if(mode==='local'){
    if(!(books?.users?.length)&&!cleanUser){
     // Allow quick local switch if no users configured
-    savePortalConfig({...loadPortalConfig(),mode:'local',deviceName:dev,requireLogin:false})
+    savePortalConfig({...loadPortalConfig(),mode:'local',explicitLocal:true,deviceName:dev,requireLogin:false})
     onLocalLogin?.('Local')
     return
    }
@@ -124,7 +129,7 @@ export function Login({books,save,portal,onPortalLogin,onLocalLogin,onStopHost,b
     try{
      const admin=await createUserRecord({name:cleanUser,password,role:'admin'})
      await save({...books,users:[admin]})
-     savePortalConfig({...loadPortalConfig(),mode:'local',lastUser:admin.name,deviceName:dev,requireLogin})
+     savePortalConfig({...loadPortalConfig(),mode:'local',explicitLocal:true,lastUser:admin.name,deviceName:dev,requireLogin})
      onLocalLogin?.(admin.name)
     }catch(err){setError(err.message)}finally{setBusy(false)}
     return
@@ -134,7 +139,7 @@ export function Login({books,save,portal,onPortalLogin,onLocalLogin,onStopHost,b
     setError('Invalid username or password')
     return
    }
-   savePortalConfig({...loadPortalConfig(),mode:'local',lastUser:found.name,deviceName:dev,requireLogin})
+   savePortalConfig({...loadPortalConfig(),mode:'local',explicitLocal:true,lastUser:found.name,deviceName:dev,requireLogin})
    onLocalLogin?.(found.name)
    return
   }
@@ -161,9 +166,10 @@ export function Login({books,save,portal,onPortalLogin,onLocalLogin,onStopHost,b
     if(!targetUrl)throw Error('Enter the Host PC address, e.g. http://192.168.1.50:47821')
    }
 
-   const res=await loginToPortal({url:targetUrl,username:cleanUser,password,deviceName:dev})
+   const res=await loginToPortal({url:targetUrl,username:cleanUser,password,deviceName:dev,clientId})
    savePortalConfig({
     mode,
+    explicitLocal:false,
     serverUrl:mode==='client'?targetUrl:'',
     port:Number(port)||47821,
     portalName:res.portalName||portalName,
@@ -217,14 +223,26 @@ export function Login({books,save,portal,onPortalLogin,onLocalLogin,onStopHost,b
   }
  }
 
+ async function handleKickUser(userId){
+  if(!hasDesktopLan||!window.desktop.lan.kickUser)return
+  setUserMsg('')
+  try{
+   const res=await window.desktop.lan.kickUser(userId)
+   if(res?.status)setHostInfo(res.status)
+   setUserMsg('User session disconnected.')
+  }catch(err){
+   setUserMsg(err.message)
+  }
+ }
+
  return <div className="portal-panel">
   <div className="portal-grid">
    <section className="portal-card">
     <h3>{locked?'Portal Login & LAN Sync':'LAN Portal & User Login'}</h3>
     <div className="portal-modes" role="radiogroup" aria-label="Connection mode">
-     <label className="inline-check"><input type="radio" name="mode" checked={mode==='local'} onChange={()=>{setMode('local');setError('');setStatus('')}}/> Standalone (This PC only)</label>
      <label className="inline-check"><input type="radio" name="mode" checked={mode==='host'} onChange={()=>{setMode('host');setRequireLogin(true);setError('');setStatus('')}}/> Host LAN Server (Main PC)</label>
      <label className="inline-check"><input type="radio" name="mode" checked={mode==='client'} onChange={()=>{setMode('client');setRequireLogin(true);setError('');setStatus('')}}/> Connect to LAN Server (Client PC)</label>
+     <label className="inline-check"><input type="radio" name="mode" checked={mode==='local'} onChange={()=>{setMode('local');setError('');setStatus('')}}/> Standalone (This PC only)</label>
     </div>
 
     {mode==='host'&&<div className="portal-box">
@@ -238,6 +256,7 @@ export function Login({books,save,portal,onPortalLogin,onLocalLogin,onStopHost,b
       <b>Share one of these URLs with other computers on the same Wi-Fi / LAN:</b>
       {hostInfo.addresses.length?hostInfo.addresses.map(u=><div key={u} className="url-row"><code>{u}</code><button type="button" onClick={()=>navigator.clipboard?.writeText(u)}>Copy</button></div>):<p>No external LAN IPv4 found (use <code>{hostInfo.localUrl}</code> on this PC).</p>}
       <p>Connected computers: <b>{hostInfo.clients?.length||0}</b></p>
+      <p><small>Only users created in Staff Users on this Host PC can connect. Each user can be connected on only one PC at a time.</small></p>
      </div>}
     </div>}
 
@@ -286,7 +305,7 @@ export function Login({books,save,portal,onPortalLogin,onLocalLogin,onStopHost,b
       <button type="submit">Add User</button>
      </form>
      {userMsg&&<p role="status">{userMsg}</p>}
-     {(books.users||[]).length>0&&<table><thead><tr><th>Username</th><th>Role</th><th></th></tr></thead><tbody>{books.users.map(u=><tr key={u.id}><td>{u.name}</td><td>{u.role||'staff'}</td><td><button type="button" onClick={()=>handleRemoveStaff(u.id)}>Remove</button></td></tr>)}</tbody></table>}
+     {(books.users||[]).length>0&&<table><thead><tr><th>Username</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>{books.users.map(u=>{const active=(hostInfo?.sessions||[]).find(s=>s.userId===u.id||s.user?.toLowerCase()===u.name?.toLowerCase());return <tr key={u.id}><td>{u.name}</td><td>{u.role||'staff'}</td><td>{active?<span className="lock-badge">Connected: {active.device}</span>:'Offline'}</td><td>{active&&hasDesktopLan&&<button type="button" onClick={()=>handleKickUser(u.id)}>Disconnect</button>} <button type="button" onClick={()=>handleRemoveStaff(u.id)}>Remove</button></td></tr>})}</tbody></table>}
     </>}
    </section>
   </div>

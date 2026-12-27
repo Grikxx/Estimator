@@ -8,8 +8,8 @@ export const menus = {
  Reports:['Outstandings','Bill Tagging','G.P. SALE'], 'Hot Keys':['Calculator','Calendar','Personal Directory','Note Pad','Printer Setup','Standard Narration','Flush Memory'],
  Links:['About'], Exit:['Exit']
 }
-export const homeButtons=['Bill','Purc.Challan','S/R Expiry','Purchase Book','Receipt','Payment','Cash & Bank Book','Ledger A/c','Outstanding','Stock Status','Stock & Sales Analysis','Re-Order','Sales Book','Dispatch Summary','Bill Tagging','Daily Analysis (MIS)','G.P. SALE','Exit']
-export const aliases={'Bill':'Sale Bill','Purc.Challan':'Purchase Challan','S/R Expiry':'Sale Return','Purchase Book':'Purchase Register','Ledger A/c':'All Ledgers','Outstanding':'Outstandings','Sales Book':'Sale Register','Daily Analysis (MIS)':'Daily Analysis'}
+export const homeButtons=['Bill','Purc.Challan','S/R Expiry','Purchase Book','Receipt','Payment','Cash & Bank Book','Ledger A/c','Party Ledger','Outstanding','Stock Status','Stock & Sales Analysis','Re-Order','Sales Book','Dispatch Summary','Bill Tagging','Daily Analysis (MIS)','G.P. SALE','Exit']
+export const aliases={'Bill':'Sale Bill','Purc.Challan':'Purchase Challan','S/R Expiry':'Sale Return','Purchase Book':'Purchase Register','Ledger A/c':'All Ledgers','Party Ledger':'Estimate Ledger','Outstanding':'Outstandings','Sales Book':'Sale Register','Daily Analysis (MIS)':'Daily Analysis'}
 
 export const access={Masters:'m',Transactions:'t',Accounts:'a',Digital:'d',Books:'b','Final Reports':'f',Gst:'g','e-Way':'w',Stocks:'k','Daily Reports':'y',Reports:'r','Hot Keys':'h',Links:'n',Exit:'x'}
 

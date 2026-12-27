@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('desktop',{
   hostStop:()=>ipcRenderer.invoke('lan:host-stop'),
   hostStatus:()=>ipcRenderer.invoke('lan:host-status'),
   hostConfig:()=>ipcRenderer.invoke('lan:host-config'),
+  kickUser:userId=>ipcRenderer.invoke('lan:kick-user',userId),
   saveAutoBackup:books=>ipcRenderer.invoke('lan:save-auto-backup',books),
   backupInfo:()=>ipcRenderer.invoke('lan:backup-info'),
   openBackups:()=>ipcRenderer.invoke('lan:open-backups'),

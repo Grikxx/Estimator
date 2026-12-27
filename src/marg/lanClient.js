@@ -1,7 +1,8 @@
 const PORTAL_KEY='marg-portal-config-v1'
 
 export const defaultPortalConfig=()=>({
- mode:'local', // 'local' | 'host' | 'client'
+ mode:(typeof window!=='undefined'&&window.desktop?.lan)?'host':'local', // 'local' | 'host' | 'client'
+ explicitLocal:false,
  serverUrl:'',
  port:47821,
  portalName:'Office LAN Portal',
@@ -13,8 +14,14 @@ export const defaultPortalConfig=()=>({
 export function loadPortalConfig(){
  try{
   const raw=localStorage.getItem(PORTAL_KEY)
-  if(!raw)return defaultPortalConfig()
-  return {...defaultPortalConfig(),...JSON.parse(raw)}
+  const base=defaultPortalConfig()
+  if(!raw)return base
+  const parsed=JSON.parse(raw)
+  const merged={...base,...parsed}
+  if(typeof window!=='undefined'&&window.desktop?.lan&&merged.mode==='local'&&!merged.explicitLocal){
+   merged.mode='host'
+  }
+  return merged
  }catch{
   return defaultPortalConfig()
  }
@@ -51,14 +58,26 @@ export async function probeServer(url){
  return parseResponse(res)
 }
 
-export async function loginToPortal({url,username,password,deviceName}){
+export async function loginToPortal({url,username,password,deviceName,clientId=''}){
  const base=normalizeServerUrl(url)
  const res=await fetch(`${base}/api/login`,{
   method:'POST',
   headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({username,password,deviceName})
+  body:JSON.stringify({username,password,deviceName,clientId})
  })
  return parseResponse(res)
+}
+
+export async function logoutFromPortal(url,token){
+ const base=normalizeServerUrl(url)
+ if(!base||!token)return
+ try{
+  await fetch(`${base}/api/logout`,{
+   method:'POST',
+   headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+   body:JSON.stringify({token})
+  })
+ }catch{/* ignore */}
 }
 
 export async function fetchPortalBooks(url,token){
