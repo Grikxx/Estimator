@@ -51,10 +51,9 @@ function EstimatePaper({doc,books,party,company,prefs}){
    pages.push(
     <div key={`${c}-${pIdx}`} className={`pharma-estimate estimate-page${isHalf?' half-a4':''}${!isVeryLast?' page-break':''}`} style={{fontFamily:'Arial, Helvetica, sans-serif',color:'#000',background:'#fff',padding:'8px 12px',fontSize:`${fs+0.5}px`,lineHeight:1.3,boxSizing:'border-box',minHeight:isHalf?'134mm':'268mm',display:'flex',flexDirection:'column',justifyContent:'space-between'}}>
      <div>
-      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:'11px',fontWeight:600,marginBottom:'2px',fontFamily:'Georgia, serif'}}>
+      {copyLabel&&<div style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:'11px',fontWeight:600,marginBottom:'2px',fontFamily:'Georgia, serif'}}>
        <span>{copyLabel}</span>
-       <span style={{textDecoration:'underline'}}>Page No...{pIdx+1}{chunks.length>1?` of ${chunks.length}`:''}</span>
-      </div>
+      </div>}
       <div style={{border:'1.5px solid #000'}}>
        <div style={{display:'flex',borderBottom:'1px solid #000',minHeight:'42px'}}>
         <div style={{width:'44%',padding:'4px 7px',borderRight:'1px solid #000',fontSize:'10px'}}>
@@ -65,32 +64,30 @@ function EstimatePaper({doc,books,party,company,prefs}){
          <div style={{fontSize:'11px',fontWeight:700,color:'#1d4ed8',marginTop:'1px'}}>{doc.paymentMode==='Credit'?'CREDIT':'CASH'}</div>
         </div>
         <div style={{width:'38%',padding:'5px 8px',display:'flex',flexDirection:'column',justifyContent:'space-between',alignItems:'flex-end',fontSize:'10.5px',fontFamily:'Georgia, serif'}}>
-         <span>Date : {formatShortDate(doc.date)}</span>
+         <span style={{fontWeight:700}}>Date : {formatShortDate(doc.date)}</span>
          {prefs.showDocNo&&doc.number&&<span style={{fontSize:'10px'}}>No. : {doc.number}</span>}
         </div>
        </div>
        <table style={{width:'100%',borderCollapse:'collapse',tableLayout:'fixed',background:'#fff'}}>
         <thead>
          <tr style={{borderBottom:'1px solid #000',background:'#fff',fontSize:'10px',fontWeight:700}}>
-          <th style={{...cellStyle,width:'4%',textAlign:'left',background:'#fff'}}>Sn.</th>
-          <th style={{...cellStyle,width:'5.5%',textAlign:'right',background:'#fff'}}>Qty.</th>
-          <th style={{...cellStyle,width:'6%',textAlign:'left',background:'#fff'}}>Pack</th>
-          <th style={{...cellStyle,width:'26.5%',textAlign:'left',background:'#fff'}}>Product</th>
-          <th style={{...cellStyle,width:'9.5%',textAlign:'left',background:'#fff'}}>Batch</th>
-          <th style={{...cellStyle,width:'5.5%',textAlign:'left',background:'#fff'}}>Exp.</th>
-          <th style={{...cellStyle,width:'6%',textAlign:'left',background:'#fff'}}>HSN</th>
-          <th style={{...cellStyle,width:'7.5%',textAlign:'right',background:'#fff'}}>MRP</th>
-          <th style={{...cellStyle,width:'7.5%',textAlign:'right',background:'#fff'}}>Rate</th>
-          <th style={{...cellStyle,width:'6%',textAlign:'right',background:'#fff'}}>Disc%</th>
-          <th style={{...cellStyle,width:'7%',textAlign:'right',background:'#fff'}}>NRATE</th>
-          <th style={{...cellStyle,width:'9%',textAlign:'right',borderRight:'none',background:'#fff'}}>N.Amoun</th>
+          <th style={{...cellStyle,width:'4.5%',textAlign:'left',background:'#fff'}}>Sn.</th>
+          <th style={{...cellStyle,width:'6%',textAlign:'right',background:'#fff'}}>Qty.</th>
+          <th style={{...cellStyle,width:'6.5%',textAlign:'left',background:'#fff'}}>Pack</th>
+          <th style={{...cellStyle,width:'37%',textAlign:'left',background:'#fff'}}>Product</th>
+          <th style={{...cellStyle,width:'6%',textAlign:'left',background:'#fff'}}>Exp.</th>
+          <th style={{...cellStyle,width:'8%',textAlign:'right',background:'#fff'}}>MRP</th>
+          <th style={{...cellStyle,width:'8%',textAlign:'right',background:'#fff'}}>Rate</th>
+          <th style={{...cellStyle,width:'6.5%',textAlign:'right',background:'#fff'}}>Disc%</th>
+          <th style={{...cellStyle,width:'8%',textAlign:'right',background:'#fff'}}>NRATE</th>
+          <th style={{...cellStyle,width:'9.5%',textAlign:'right',borderRight:'none',background:'#fff'}}>N.Amoun</th>
          </tr>
         </thead>
         <tbody>
          {chunk.map((row,rIdx)=>{
           if(row.kind==='returnHeader'){
            return <tr key={`rh-${rIdx}`} style={{borderTop:'1px dashed #000',borderBottom:'1px dashed #000',background:'#f8fafc'}}>
-            <td colSpan={12} style={{padding:'2px 5px',fontSize:'9.5px',fontWeight:700}}>RETURN ITEMS (CR/DR NOTE ADJUSTMENT)</td>
+            <td colSpan={10} style={{padding:'2px 5px',fontSize:'9.5px',fontWeight:700}}>RETURN ITEMS (CR/DR NOTE ADJUSTMENT)</td>
            </tr>
           }
           if(row.kind==='return'){
@@ -103,9 +100,7 @@ function EstimatePaper({doc,books,party,company,prefs}){
             <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>-{q}</td>
             <td style={{...cellStyle,textAlign:'left',borderBottom:'none'}}>{ret.pack||item?.pack||'Nos'}</td>
             <td style={{...cellStyle,textAlign:'left',fontWeight:600,borderBottom:'none'}}>{ret.name||item?.name}</td>
-            <td style={{...cellStyle,borderBottom:'none'}}>{ret.batch||item?.batch||''}</td>
             <td style={{...cellStyle,borderBottom:'none'}}>{ret.expiry||item?.expiry||''}</td>
-            <td style={{...cellStyle,borderBottom:'none'}}>{ret.hsn||item?.hsn||''}</td>
             <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n2(mrp)}</td>
             <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n3(r)}</td>
             <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n2(ret.disc||0)}</td>
@@ -122,9 +117,7 @@ function EstimatePaper({doc,books,party,company,prefs}){
            <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{qty}</td>
            <td style={{...cellStyle,textAlign:'left',borderBottom:'none'}}>{l.pack||item?.pack||'Nos'}</td>
            <td style={{...cellStyle,textAlign:'left',fontWeight:500,borderBottom:'none'}}>{l.name||item?.name}</td>
-           <td style={{...cellStyle,textAlign:'left',borderBottom:'none'}}>{l.batch||item?.batch||''}</td>
            <td style={{...cellStyle,textAlign:'left',borderBottom:'none'}}>{l.expiry||item?.expiry||''}</td>
-           <td style={{...cellStyle,textAlign:'left',borderBottom:'none'}}>{l.hsn||item?.hsn||''}</td>
            <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n2(mrp)}</td>
            <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n3(rate)}</td>
            <td style={{...cellStyle,textAlign:'right',borderBottom:'none'}}>{n2(l.disc||0)}</td>
@@ -133,7 +126,7 @@ function EstimatePaper({doc,books,party,company,prefs}){
           </tr>
          })}
          {Array.from({length:padCount}).map((_,i)=><tr key={`pad-${i}`} style={{height:'17px'}}>
-          {Array.from({length:12}).map((__,c)=><td key={c} style={{...cellStyle,borderRight:c===11?'none':'1px solid #000',borderBottom:'none'}}>&nbsp;</td>)}
+          {Array.from({length:10}).map((__,c)=><td key={c} style={{...cellStyle,borderRight:c===9?'none':'1px solid #000',borderBottom:'none'}}>&nbsp;</td>)}
          </tr>)}
         </tbody>
        </table>

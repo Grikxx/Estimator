@@ -12,7 +12,7 @@ test('returns cannot exceed original quantities and reverse cost',()=>{let b=sav
 
 test('quotes do not post; conversion posts once and is atomic on stock failure',()=>{let b=saveDocument(fixture(),{...bill,type:quoteType,validUntil:'2026-12-31',status:'accepted'});assert.equal(b.stock['company-1'].i.qty,10000);assert.deepEqual(b.documents[0].entries,[]);const id=b.documents[0].id;b=convertQuote(b,id,'2026-12-02');assert.equal(b.stock['company-1'].i.qty,8000);assert.throws(()=>convertQuote(b,id,'2026-12-02'),/already/);const c=saveDocument(fixture(),{...bill,type:quoteType,validUntil:'2026-12-31',status:'accepted',lines:[{...bill.lines[0],qty:'11'}]});assert.throws(()=>convertQuote(c,c.documents[0].id,'2026-12-02'),/Insufficient/);assert.equal(c.documents.length,1);assert.equal(c.documents[0].convertedTo,undefined)})
 
-import {makeReport,balances,ageing} from '../../src/marg/reports.js'
+import {makeReport,balances,ageing,lastSuppliedRates} from '../../src/marg/reports.js'
 test('trial balance, balance sheet, P&L and FIFO ageing reconcile',()=>{let b=fixture();b.parties[0]={...b.parties[0],name:'Customer',kind:'Debtor',openingPaise:10000};b=saveDocument(b,bill);b=saveDocument(b,{type:'Receipt',date:'2026-12-02',amount:'150',debit:'cash',credit:'p'});const bal=balances(b,'company-1','2026-12-31');assert.equal(Object.values(bal).reduce((n,v)=>n+v,0),0);assert.equal(bal.p,17400);const sheet=makeReport(b,'Balance Sheet','2026-04-01','2026-12-31');assert.equal(sheet.rows.at(-1)[2],'0.00');assert.equal(makeReport(b,'Profit & Loss','2026-04-01','2026-12-31').rows.at(-1)[2],'100.00');assert.equal(ageing(b,'company-1','2026-12-31')[0].at(-1),'174.00')})
 
 import {gstSummary} from '../../src/marg/gst.js'
@@ -89,4 +89,23 @@ test('Estimate Ledger tracks estimates, returns, and optional receipts without p
  const estOnly=makeReport(b,'Estimate Ledger','2026-04-01','2027-03-31','p',{includePayments:false})
  assert.equal(estOnly.summary.closing,65000)
  assert.equal(estOnly.rows.at(-1)[6],'650.00')
+})
+
+test('lastSuppliedRates returns latest 4 supplied entries for the selected party and item',()=>{
+ let b=fixture()
+ b.parties.push({id:'p2',companyId:'company-1',name:'Other Party',state:'27'})
+ for(let day=1;day<=5;day++){
+  b=saveDocument(b,{type:quoteType,date:`2026-12-0${day}`,validUntil:'2026-12-31',partyId:'p',lines:[{itemId:'i',qty:String(day),rate:String(100+day),disc:'0',mrp:'150',tax:'0'}]})
+ }
+ // Different party should be excluded
+ b=saveDocument(b,{type:quoteType,date:'2026-12-09',validUntil:'2026-12-31',partyId:'p2',lines:[{itemId:'i',qty:'1',rate:'999',disc:'0',mrp:'999',tax:'0'}]})
+ const rates=lastSuppliedRates(b,{companyId:'company-1',partyId:'p',itemId:'i',docType:quoteType,limit:4})
+ assert.equal(rates.length,4)
+ assert.deepEqual(rates.map(r=>r.date),['2026-12-05','2026-12-04','2026-12-03','2026-12-02'])
+ assert.deepEqual(rates.map(r=>r.ratePaise),[10500,10400,10300,10200])
+ // Excluding current doc skips it
+ const currentId=b.documents.find(d=>d.date==='2026-12-05').id
+ const excl=lastSuppliedRates(b,{companyId:'company-1',partyId:'p',itemId:'i',docType:quoteType,excludeDocId:currentId,limit:4})
+ assert.equal(excl[0].date,'2026-12-04')
+ assert.equal(excl.length,4)
 })

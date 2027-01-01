@@ -5,14 +5,15 @@ import ReturnItems from './ReturnItems'
 import { quotationTotals } from './quotation'
 import ItemGrid from './ItemGrid'
 import { blankLine } from './line'
-import { calculate, fixed, money } from './money'
+import { calculate, displayDate, fixed, money } from './money'
 import { cashTypes, nextDocumentNumber, quoteType, replay, saveDocument } from './engine'
+import { lastSuppliedRates } from './reports'
 import { validateMaster } from './masters'
 import { today, financialYear } from './store'
 export default function DocumentForm({ books, save, draft, cancel, onPrint, locks = [], portalClientId = '', lockApi = null }) {
     const initialDate = financialYear(today()) === books.settings.fy ? today() : books.settings.fy.split('-')[0] + '-04-01'
     const isQuoteDraft = draft.type === quoteType
-    const [d, setD] = useState({ ...draft, gstRate: isQuoteDraft ? '0' : draft.gstRate, lines: draft.lines || [blankLine('0')], returnLines: draft.returnLines || [], date: draft.date || initialDate, validUntil: draft.validUntil || initialDate, dueDate: draft.dueDate || draft.date || initialDate, status: draft.status || 'draft', amount: draft.amount || '0', debit: draft.debit || (draft.type === 'Payment' ? '' : 'cash'), credit: draft.credit || (draft.type === 'Payment' ? 'cash' : ''), terms: draft.terms || 'Rates valid until the validity date. Subject to stock availability.' }), [error, setError] = useState(''), [busy, setBusy] = useState(false), [dirty, setDirty] = useState(false), [qc, setQc] = useState(null), [qcError, setQcError] = useState(''), [blockedLock, setBlockedLock] = useState(null)
+    const [d, setD] = useState({ ...draft, gstRate: isQuoteDraft ? '0' : draft.gstRate, lines: draft.lines || [blankLine('0')], returnLines: draft.returnLines || [], date: draft.date || initialDate, validUntil: draft.validUntil || initialDate, dueDate: draft.dueDate || draft.date || initialDate, status: draft.status || 'draft', amount: draft.amount || '0', debit: draft.debit || (draft.type === 'Payment' ? '' : 'cash'), credit: draft.credit || (draft.type === 'Payment' ? 'cash' : ''), terms: draft.terms || 'Rates valid until the validity date. Subject to stock availability.' }), [error, setError] = useState(''), [busy, setBusy] = useState(false), [dirty, setDirty] = useState(false), [qc, setQc] = useState(null), [qcError, setQcError] = useState(''), [blockedLock, setBlockedLock] = useState(null), [activeRow, setActiveRow] = useState(null)
     const focusTarget = useRef(''), printRef = useRef(null), formRef = useRef(null), actionsRef = useRef(null)
     const patch = p => { setDirty(true); setD({ ...d, ...p }) }, cash = cashTypes.includes(d.type), quote = d.type === quoteType, needsParty = !cash && !d.partyId, companyId = books.settings.companyId, parties = books.parties.filter(x => x.companyId === companyId), items = books.items.filter(x => x.companyId === companyId)
     const stripEmptyRows = form => ({
@@ -61,7 +62,7 @@ export default function DocumentForm({ books, save, draft, cancel, onPrint, lock
             const nextBooks = qc.type === 'items' ? replay({ ...books, items: [...books.items, row] }) : { ...books, parties: [...books.parties, row] }
             await save(nextBooks)
             if (qc.type === 'parties') {
-                setError(''); patch({ partyId: row.id, returnSourceId: undefined, returnLines: [] })
+                setError(''); patch({ partyId: row.id, ...(d.type.endsWith('Return') ? { sourceId: undefined } : {}) })
             } else {
                 const key = qc.target || 'lines', purchase = d.type.startsWith('Purchase')
                 const updated = (d[key] || []).map((r, i) => i === qc.rowIndex ? { ...r, itemId: row.id, rate: fixed(row[purchase ? 'costPaise' : 'ratePaise'] || 0), mrp: fixed(row.mrpPaise || 0), tax: quote ? '0' : (d.gstRate !== undefined && d.gstRate !== '' ? d.gstRate : (row.tax || '0')), disc: row.returnDisc || '0', name: row.name, batch: row.batch, hsn: row.hsn, pack: row.pack, expiry: row.expiry } : r)
@@ -118,10 +119,30 @@ export default function DocumentForm({ books, save, draft, cancel, onPrint, lock
     })
     const accounts = [{ id: 'cash', name: 'Cash' }, { id: 'bank', name: 'Bank' }, ...parties]
     const hasQuoteTax = Boolean(totals && (totals.cgst || totals.sgst || totals.igst))
-    return <form ref={formRef} data-dirty={dirty && !activeBlock ? 'true' : undefined} data-quotation={quote ? 'true' : undefined} onSubmit={submit}><h3>{d.id ? 'Modify' : 'New'} {d.type} · {autoSeriesNo}</h3>{activeBlock && <div className="lock-banner" role="alert">🔒 This bill is currently being updated by {activeBlock.user} ({activeBlock.device}). Editing is disabled until they close it.</div>}{(error || mathError) && <p role="alert" className="error">{error || mathError}</p>}
+    let focusedTarget = activeRow?.target || 'lines'
+    let focusedLine = activeRow ? (d[focusedTarget] || [])[activeRow.index] : null
+    if (!focusedLine?.itemId) {
+        const lastSale = [...(d.lines || [])].reverse().find(l => l.itemId)
+        const lastRet = [...(d.returnLines || [])].reverse().find(l => l.itemId)
+        if (lastSale) { focusedTarget = 'lines'; focusedLine = lastSale }
+        else if (lastRet) { focusedTarget = 'returnLines'; focusedLine = lastRet }
+        else focusedLine = null
+    }
+    const activeItem = focusedLine?.itemId ? items.find(x => x.id === focusedLine.itemId) : null
+    const activeParty = d.partyId ? parties.find(x => x.id === d.partyId) : null
+    const lastRates = (!cash && d.partyId && focusedLine?.itemId)
+        ? lastSuppliedRates(books, { companyId, partyId: d.partyId, itemId: focusedLine.itemId, docType: d.type, excludeDocId: d.id || '', includeReturns: focusedTarget === 'returnLines', limit: 4 })
+        : []
+    function handleFormFocus(e) {
+        const label = e.target?.getAttribute?.('aria-label') || ''
+        const m = label.match(/^(Return )?(?:Item|qty|rate|disc|mrp) (\d+)$/)
+        if (!m) return
+        setActiveRow({ target: m[1] ? 'returnLines' : 'lines', index: Number(m[2]) - 1 })
+    }
+    return <form ref={formRef} onFocusCapture={handleFormFocus} data-dirty={dirty && !activeBlock ? 'true' : undefined} data-quotation={quote ? 'true' : undefined} onSubmit={submit}><h3>{d.id ? 'Modify' : 'New'} {d.type} · {autoSeriesNo}</h3>{activeBlock && <div className="lock-banner" role="alert">🔒 This bill is currently being updated by {activeBlock.user} ({activeBlock.device}). Editing is disabled until they close it.</div>}{(error || mathError) && <p role="alert" className="error">{error || mathError}</p>}
         <fieldset disabled={Boolean(activeBlock)} style={{ border: 'none', padding: 0, margin: 0 }}>
         <label>Date<DateInput value={d.date} required onChange={date => patch(quote ? { date, validUntil: date } : { date })} /></label>
-        {cash ? <><label>Amount ₹<input value={d.amount} onChange={e => patch({ amount: e.target.value })} /></label>{['debit', 'credit'].map(k => <label key={k}>{k === 'debit' ? 'Debit account' : 'Credit account'}<select value={d[k]} onChange={e => patch({ [k]: e.target.value })}><option value="">Select account</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>)}{['Cheques/Cash', 'P.D. Cheques/Cash'].includes(d.type) && <><label>Cheque/reference<input value={d.reference || ''} onChange={e => patch({ reference: e.target.value })} /></label><label>Due date<DateInput value={d.dueDate || d.date} onChange={dueDate => patch({ dueDate })} /></label><label>Status<select aria-label="Status" value={d.status} onChange={e => patch({ status: e.target.value })}><option value="draft">Pending</option><option value="cleared">Cleared</option></select></label></>}</> : <><Picker label="Party" rows={parties} value={d.partyId} onChange={partyId => { if (partyId) setError(''); patch({ partyId, returnSourceId: undefined, returnLines: [] }) }} onCreate={name => openQc('parties', name)} />
+        {cash ? <><label>Amount ₹<input value={d.amount} onChange={e => patch({ amount: e.target.value })} /></label>{['debit', 'credit'].map(k => <label key={k}>{k === 'debit' ? 'Debit account' : 'Credit account'}<select value={d[k]} onChange={e => patch({ [k]: e.target.value })}><option value="">Select account</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>)}{['Cheques/Cash', 'P.D. Cheques/Cash'].includes(d.type) && <><label>Cheque/reference<input value={d.reference || ''} onChange={e => patch({ reference: e.target.value })} /></label><label>Due date<DateInput value={d.dueDate || d.date} onChange={dueDate => patch({ dueDate })} /></label><label>Status<select aria-label="Status" value={d.status} onChange={e => patch({ status: e.target.value })}><option value="draft">Pending</option><option value="cleared">Cleared</option></select></label></>}</> : <><Picker label="Party" rows={parties} value={d.partyId} onChange={partyId => { if (partyId) setError(''); patch({ partyId, ...(d.type.endsWith('Return') ? { sourceId: undefined } : {}) }) }} onCreate={name => openQc('parties', name)} />
             {d.type.endsWith('Return') && <label>Original bill<select value={d.sourceId || ''} onChange={e => patch({ sourceId: e.target.value })}><option value="">Select original bill</option>{books.documents.filter(x => x.companyId === companyId && x.partyId === d.partyId && x.type === (d.type === 'Sale Return' ? 'Sale Bill' : 'Purchase Bill')).map(x => <option key={x.id} value={x.id}>{x.number}</option>)}</select></label>}
             {needsParty && <p role="status"><small>Please select a party before entering items, saving, or printing.</small></p>}
             <fieldset disabled={needsParty} style={{ border: 'none', padding: 0, margin: 0 }}>
@@ -147,7 +168,11 @@ export default function DocumentForm({ books, save, draft, cancel, onPrint, lock
                 </div>
                 <div className="toolbar"><button type="button" onClick={saveQc}>Save &amp; Select (Enter)</button><button type="button" onClick={() => setQc(null)}>Cancel (Esc)</button></div>
             </div>}
-            {totals && <div className="total">{(!quote || hasQuoteTax) && <>Taxable: ₹{money(totals.net)} · CGST: {money(totals.cgst)} · SGST: {money(totals.sgst)} · IGST: {money(totals.igst)} · </>}Round: {money(totals.rounding)}{quote && <p>Sale value ₹{money(totals.salesTotal)} − Return credit ₹{money(totals.returnsTotal)}</p>}<h3>{quote ? 'Net estimate' : 'Total'} ₹{money(totals.total)}</h3></div>}</>}
+            {totals && <div className="total">{(!quote || hasQuoteTax) && <>Taxable: ₹{money(totals.net)} · CGST: {money(totals.cgst)} · SGST: {money(totals.sgst)} · IGST: {money(totals.igst)} · </>}Round: {money(totals.rounding)}{quote && <p>Sale value ₹{money(totals.salesTotal)} − Return credit ₹{money(totals.returnsTotal)}</p>}<h3>{quote ? 'Net estimate' : 'Total'} ₹{money(totals.total)}</h3></div>}
+            {d.partyId && focusedLine?.itemId && <div className="portal-box last-rates" aria-label="Last supplied rates">
+                <b>Last Supplied Rates{activeParty ? ` — ${activeParty.name}` : ''}{activeItem || focusedLine.name ? ` · ${focusedLine.name || activeItem?.name}` : ''}</b>
+                {lastRates.length > 0 ? <table style={{ marginTop: '4px', fontSize: '12px' }}><thead><tr><th>Date</th><th>Doc No.</th><th>Type</th><th className="number">Qty</th><th className="number">MRP ₹</th><th className="number">Rate ₹</th><th className="number">Disc %</th><th className="number">Net Rate ₹</th></tr></thead><tbody>{lastRates.map((r, i) => <tr key={`${r.docId}-${r.kind}-${i}`}><td>{displayDate(r.date)}</td><td>{r.number}</td><td>{r.kind === 'Return' ? `${r.type} (Return)` : r.type}</td><td className="number">{r.qty}</td><td className="number">{money(r.mrpPaise)}</td><td className="number">{money(r.ratePaise)}</td><td className="number">{r.disc}</td><td className="number">{money(r.netRatePaise)}</td></tr>)}</tbody></table> : <p style={{ margin: '4px 0 0' }}><small>No previous supplied rates found for this party and item.</small></p>}
+            </div>}</>}
         {(quote || !cash) && <fieldset disabled={needsParty} className="toolbar" style={{ border: 'none', padding: 0, margin: 0 }}>{quote && <label>Terms<textarea value={d.terms} onChange={e => patch({ terms: e.target.value })} /></label>}{!cash && !quote && <label>GST %<input aria-label="GST %" inputMode="decimal" placeholder="Per item" value={d.gstRate ?? ''} onChange={e => { const val = e.target.value; const valid = /^\d+(?:\.\d{1,2})?$/.test(val.trim()); setDirty(true); setD(curr => ({ ...curr, gstRate: val, ...(valid ? { lines: (curr.lines || []).map(l => ({ ...l, tax: val.trim() })), returnLines: (curr.returnLines || []).map(l => ({ ...l, tax: val.trim() })) } : {}) })) }} /></label>}</fieldset>}
         </fieldset>
         <div ref={actionsRef}><button ref={printRef} type="button" disabled={busy || needsParty || Boolean(activeBlock)} onClick={saveAndPrint}>Print (Alt+P)</button><button disabled={busy || needsParty || Boolean(activeBlock)}>Save (Ctrl+S)</button><button type="button" onClick={() => { if (!dirty || activeBlock || window.confirm('You have unsaved changes. Leave without saving?')) cancel() }}>Cancel (Esc)</button></div></form>

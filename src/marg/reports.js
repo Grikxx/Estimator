@@ -78,3 +78,27 @@ export function makeReport(books,name,from,to,account='',options={}){
  return {columns:['Date','Number','Type','Party / Narration','Taxable ₹','CGST ₹','SGST ₹','IGST ₹','Total ₹'],rows:filtered.map(d=>{const sign=d.type.endsWith('Return')?-1:1;return [d.date,d.number,d.type,books.parties.find(p=>p.id===d.partyId)?.name||d.narration||'',...['net','cgst','sgst','igst','total'].map(k=>money((d[k]||0)*sign))]})}
 }
 function previousDay(s){const d=new Date(s+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-1);return d.toISOString().slice(0,10)}
+export function lastSuppliedRates(books,{companyId,partyId,itemId,docType='Quotations/Estimates',excludeDocId='',includeReturns=false,limit=4}={}){
+ if(!books||!companyId||!partyId||!itemId)return []
+ const allowed=docType.startsWith('Purchase')?new Set(['Purchase Bill','Purchase Challan']):new Set(['Quotations/Estimates','Sale Bill','Challan','Counter Challan'])
+ const matches=[]
+ const docs=(books.documents||[]).filter(d=>d.companyId===companyId&&d.partyId===partyId&&d.id!==excludeDocId&&allowed.has(d.type))
+ docs.sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.created||'').localeCompare(a.created||''))
+ for(const d of docs){
+  const sources=[{list:d.lines||[],kind:'Supplied'}]
+  if(includeReturns)sources.push({list:d.returnLines||[],kind:'Return'})
+  for(const {list,kind} of sources){
+   for(const l of list){
+    if(l.itemId!==itemId)continue
+    const qtyNum=Number(l.qty)||(l.qtyMilli||0)/1000
+    const ratePaise=l.ratePaise!==undefined?l.ratePaise:Math.round((Number(l.rate)||0)*100)
+    const mrpPaise=l.mrpPaise!==undefined?l.mrpPaise:(l.mrp!==undefined&&l.mrp!==''?Math.round(Number(l.mrp)*100):0)
+    const disc=l.disc||'0'
+    const netRatePaise=l.total!==undefined&&qtyNum>0?Math.round(l.total/qtyNum):Math.round(ratePaise*(1-(Number(disc)||0)/100))
+    matches.push({docId:d.id,date:d.date,number:d.number,type:d.type,kind,qty:l.qty||String(qtyNum),mrpPaise,ratePaise,disc,netRatePaise})
+    if(matches.length>=limit)return matches
+   }
+  }
+ }
+ return matches
+}
